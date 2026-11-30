@@ -130,6 +130,45 @@ function platformEmbed(targetUrl, description) {
     return { author: { name: p.name, icon_url: p.logo }, description, color: p.color };
 }
 
+// Cek URL video SEBELUM di-attach — tapi JANGAN download videonya di bot:
+// CDN TikTok memblokir egress VM ini (403), padahal Discord bisa download
+// URL yang sama. Jadi validasi cuma dari header + masa berlaku URL:
+// - `expire=` sudah lewat -> URL mati, jangan attach.
+// - HEAD 200 + content-type bukan video (mis. audio/mpeg, text/html) ->
+//   jangan attach (pernah: URL musik / halaman error).
+// - HEAD 403 / tidak bisa dicek dari VM -> tetap attach, Discord yang
+//   download (pernah: video bagus di-403 dari VM tapi jalan di Discord).
+// (2026-11-30: validasi download-penuh sempat menolak video bagus karena
+// VM dapat 403 dari CDN TikTok — user tes link malah tidak dapat hasil.)
+async function checkVideoUrl(videoUrl) {
+    try {
+        const u = new URL(videoUrl);
+        const exp = u.searchParams.get('expire');
+        if (exp && Date.now() / 1000 > parseInt(exp, 10)) {
+            return { invalid: true, reason: 'URL kedaluwarsa' };
+        }
+    } catch (e) {}
+    try {
+        const res = await fetch(videoUrl, {
+            method: 'HEAD',
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+            signal: AbortSignal.timeout(10000),
+        });
+        if (res.ok) {
+            const ctype = (res.headers.get('content-type') || '').toLowerCase();
+            if (ctype && !ctype.startsWith('video/') && ctype !== 'application/octet-stream') {
+                return { invalid: true, reason: `content-type ${ctype}` };
+            }
+            const len = res.headers.get('content-length');
+            if (len && parseInt(len, 10) > MAX_ATTACH_BYTES) return { tooBig: true, size: parseInt(len, 10) };
+        }
+        // res tidak ok (mis. 403 dari VM) -> bukan bukti URL mati; attach saja.
+    } catch (e) {
+        // Tidak bisa dicek dari VM -> attach saja, Discord yang download.
+    }
+    return { ok: true };
+}
+
 async function sendVideo({ captionText, videoUrl, sourceUrl, send, cleanup }) {
     const size = await getRemoteSize(videoUrl);
     const short = await shortenUrl(videoUrl);
@@ -142,9 +181,22 @@ async function sendVideo({ captionText, videoUrl, sourceUrl, send, cleanup }) {
             await send({ embeds: [embed], components });
             ok = true;
         } else {
-            const attachment = new AttachmentBuilder(videoUrl, { name: 'video.mp4' });
-            await send({ embeds: [embed], files: [attachment], components });
-            ok = true;
+            // Cek ringan dulu (kedaluwarsa / content-type salah); kalau
+            // lolos, attach URL-nya langsung dan biarkan Discord yang
+            // download — bot tidak bisa download CDN TikTok dari VM ini.
+            const check = await checkVideoUrl(videoUrl);
+            if (check.invalid) {
+                console.error('sendVideo: URL video tidak valid, kirim tombol saja:', check.reason, '|', videoUrl);
+                await send({ embeds: [embed], components });
+                ok = true;
+            } else if (check.tooBig) {
+                await send({ embeds: [embed], components });
+                ok = true;
+            } else {
+                const attachment = new AttachmentBuilder(videoUrl, { name: 'video.mp4' });
+                await send({ embeds: [embed], files: [attachment], components });
+                ok = true;
+            }
         }
     } catch (err) {
         // Gagal kirim file (mis. ternyata di atas batas) — fallback ke link
@@ -161,6 +213,89 @@ const client = new Client({
         GatewayIntentBits.MessageContent
     ]
 });
+
+// --- STATUS LIMIT TIKWM (server TikTok) ---
+// TikWM gratis dibatasi 10000 request/hari. Kalau kena limit, link TikTok
+// tidak bisa diproses — beri tahu user di channel (sekali saja), dan beri
+// tahu lagi saat sudah bisa (probe berkala tiap 10 menit + saat ada link
+// TikTok yang berhasil). State disimpan di file supaya pengumuman tidak
+// dobel walau bot restart (bot restart tiap ~10 menit).
+const TIKWM_STATE_FILE = path.join(__dirname, 'tikwm-state.json');
+let tikwmState = { limited: false, announced: false, channelId: null, probeOkStreak: 0 };
+try {
+    const parsed = JSON.parse(fs.readFileSync(TIKWM_STATE_FILE, 'utf8'));
+    if (parsed && typeof parsed.limited === 'boolean') {
+        tikwmState = { limited: parsed.limited, announced: !!parsed.announced, channelId: parsed.channelId || null, probeOkStreak: parsed.probeOkStreak || 0 };
+    }
+} catch (e) {}
+function saveTikwmState() {
+    try { fs.writeFileSync(TIKWM_STATE_FILE, JSON.stringify(tikwmState)); } catch (e) {}
+}
+async function announceTikwmLimit(channel) {
+    if (!channel || tikwmState.announced) return;
+    tikwmState.limited = true;
+    tikwmState.announced = true;
+    tikwmState.channelId = channel.id;
+    saveTikwmState();
+    try {
+        await channel.send('⏳ Server TikTok lagi kena limit harian, jadi link TikTok belum bisa diproses sekarang. Coba kirim lagi nanti ya — bot bakal kasih tahu di sini kalau udah bisa lagi.');
+    } catch (e) {}
+}
+async function announceTikwmRecovered(channel) {
+    if (!tikwmState.limited) return;
+    const wasAnnounced = tikwmState.announced;
+    tikwmState = { limited: false, announced: false, channelId: null, probeOkStreak: 0 };
+    saveTikwmState();
+    // Kalau limitnya tidak pernah diumumkan, jangan umumkan "udah bisa"
+    // juga — user tidak pernah tahu sempat limit.
+    if (!wasAnnounced || !channel) return;
+    try {
+        await channel.send('✅ Server TikTok udah bisa lagi! Silakan kirim link TikTok seperti biasa.');
+    } catch (e) {}
+}
+// Probe ringan (1 request) ke TikWM untuk tahu limit sudah reset atau
+// belum — dipakai saat startup + sweep berkala. Link probe: video TikTok
+// yang sudah dikenal (bukan link user).
+const TIKWM_PROBE_URL = 'https://vt.tiktok.com/ZSsUkn8p7/';
+async function probeTikwm() {
+    try {
+        const res = await fetch(`https://tikwm.com/api/?url=${encodeURIComponent(TIKWM_PROBE_URL)}&hd=1`, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+            signal: AbortSignal.timeout(15000),
+        });
+        const data = await res.json();
+        if (data.code === 0) {
+            // TikWM kadang lolos 1 request padahal limit masih aktif
+            // (pernah: probe sukses lalu link user tetap -1) — umumkan
+            // pulih hanya kalau 2 probe beruntun berhasil (10 menit
+            // berjarak), bukan dari 1 sukses saja.
+            tikwmState.probeOkStreak = (tikwmState.probeOkStreak || 0) + 1;
+            saveTikwmState();
+            if (tikwmState.limited && tikwmState.probeOkStreak >= 2) {
+                let ch = null;
+                if (tikwmState.channelId) {
+                    try { ch = await client.channels.fetch(tikwmState.channelId); } catch (e) {}
+                }
+                if (ch) await announceTikwmRecovered(ch);
+                else { tikwmState = { limited: false, announced: false, channelId: null, probeOkStreak: 0 }; saveTikwmState(); }
+            }
+            return true;
+        }
+        if (data.code === -1) {
+            if (!tikwmState.limited || tikwmState.probeOkStreak) { tikwmState.limited = true; tikwmState.probeOkStreak = 0; saveTikwmState(); }
+            // Limit ketahuan dari probe: umumkan kalau sudah ada channel
+            // yang tercatat (dari pengumuman / link sebelumnya).
+            if (!tikwmState.announced && tikwmState.channelId) {
+                try {
+                    const ch = await client.channels.fetch(tikwmState.channelId);
+                    if (ch) await announceTikwmLimit(ch);
+                } catch (e) {}
+            }
+            return false;
+        }
+        return null;
+    } catch (e) { return null; }
+}
 
 process.on('unhandledRejection', error => {
     console.error('Unhandled promise rejection:', error);
@@ -348,6 +483,11 @@ async function getTikTok(url) {
         let result;
         try { result = JSON.parse(text); } catch (jsonErr) { return { success: false }; }
 
+        if (result.code !== 0) {
+            console.error('TikWM failed:', result.code, result.msg);
+            // code -1 = limit harian gratis (10000 request/hari)
+            return { success: false, limited: result.code === -1 };
+        }
         if (result.code === 0 && result.data) {
             let videoPath = result.data.hdplay || result.data.play;
             const fullVideoUrl = videoPath ? (videoPath.startsWith('http') ? videoPath : `https://tikwm.com${videoPath}`) : null;
@@ -362,10 +502,20 @@ async function getTikTok(url) {
                 };
             }
 
+            // Postingan FOTO tapi TikWM tidak mengembalikan gambarnya:
+            // `play` di sini adalah URL musik latar (host ...-music...),
+            // bukan video — jangan perlakukan sebagai video, nanti yang
+            // ke-attach malah file audio / halaman error (pernah 425 byte).
+            let playHost = '';
+            try { playHost = new URL(fullVideoUrl).hostname; } catch (e) {}
+            if (!fullVideoUrl || playHost.includes('music')) {
+                return { success: true, isVideo: false, urls: [], videoUrl: null, audioUrl: result.data.music };
+            }
+
             if (fullVideoUrl) { return { success: true, isVideo: true, url: fullVideoUrl }; }
         }
-    } catch (e) {}
-    return { success: false };
+    } catch (e) { console.error('TikWM fetch failed:', e.message); }
+    return { success: false, limited: false };
 }
 
 async function getAudio(url) {
@@ -382,8 +532,10 @@ async function getAudio(url) {
             const musicUrl = data.data.music.startsWith('http') ? data.data.music : `https://tikwm.com${data.data.music}`;
             return { success: true, url: musicUrl, title: data.data.music_info?.title || 'audio' };
         }
+        // code -1 = limit harian gratis (10000 request/hari)
+        if (data.code === -1) return { success: false, limited: true };
     } catch (e) {}
-    return { success: false };
+    return { success: false, limited: false };
 }
 
 // --- ENGINE 2: MULTI-DOWNLOADER 20+ SITUS (yt-dlp) ---
@@ -391,17 +543,31 @@ async function getAudio(url) {
 // "Cannot POST /api/json", jadi semua download non-TikTok gagal. Diganti yt-dlp
 // (sudah dites di VM ini: IG, YT jalan; pakai --no-check-certificate karena
 // proxy sandbox mem-MITM TLS).
-function ytdlpGetUrl(url) {
-    return new Promise((resolve) => {
-        execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings',
-            ...jsRuntimeArgs, '-f', 'best[ext=mp4]/best', '--get-url', url],
-            { timeout: 60000, maxBuffer: 1024 * 1024 },
-            (err, stdout) => {
-                if (err) return resolve(null);
-                const line = stdout.trim().split('\n').filter(Boolean)[0];
-                resolve(line || null);
-            });
-    });
+// yt-dlp kadang gagal sesaat (IG flaky / rate-limit sesaat) padahal link-nya
+// valid — tanpa retry, satu kegagalan sesaat langsung jadi "Gagal memproses
+// media" buat user. Coba sampai 2x dengan jeda 3 detik sebelum menyerah.
+// (Kasus 2026-11-30 18:48 WIB: reel IG DfzKn9wogZw gagal padahal yt-dlp
+// untuk link yang sama jalan normal beberapa menit kemudian.)
+async function ytdlpGetUrl(url, attempts = 2) {
+    for (let i = 0; i < attempts; i++) {
+        const line = await new Promise((resolve) => {
+            execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings',
+                ...jsRuntimeArgs, '-f', 'best[ext=mp4]/best', '--get-url', url],
+                { timeout: 60000, maxBuffer: 1024 * 1024 },
+                (err, stdout) => {
+                    if (err) return resolve(null);
+                    const line = stdout.trim().split('\n').filter(Boolean)[0];
+                    resolve(line || null);
+                });
+        });
+        if (line) return line;
+        if (i < attempts - 1) {
+            console.log(`ytdlpGetUrl gagal, coba lagi (${i + 2}/${attempts}):`, url);
+            await new Promise(r => setTimeout(r, 3000));
+        }
+    }
+    console.error('ytdlpGetUrl gagal setelah', attempts, 'percobaan:', url);
+    return null;
 }
 
 function ytdlpGetAudio(url, outPath) {
@@ -432,6 +598,82 @@ async function getMultiMedia(url, isAudioOnly = false) {
         console.error('yt-dlp error:', err.message);
     }
     return { success: false };
+}
+
+// --- ENGINE 2b: FOTO (postingan foto / carousel, mis. IG) ---
+// yt-dlp gagal dengan "No video formats found!" kalau postingannya cuma
+// foto — padahal foto-fotonya ada di `thumbnails` info dict. Pakai
+// --ignore-no-formats-error -j supaya info dict tetap keluar, ambil
+// thumbnail terbesar tiap item (thumbnails[0] = ukuran penuh, mis. 1080px),
+// download ke file lokal .jpg (URL CDN-nya berakhiran .heic tapi isinya
+// JPEG — download lokal + nama .jpg supaya Discord kenali sebagai gambar).
+// Kembalikan { success: true, files: [...], tempDir } atau { success: false }.
+async function ytdlpGetImages(url) {
+    const tmpDir = path.join(__dirname, `temp_images_${Date.now()}`);
+    try {
+        // Retry 1x (jeda 3 detik) — kegagalan sesaat yt-dlp jangan langsung
+        // jadi "Gagal memproses media". Lihat catatan di ytdlpGetUrl.
+        let stdout = '';
+        for (let i = 0; i < 2; i++) {
+            stdout = await new Promise((resolve) => {
+                execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings',
+                    ...jsRuntimeArgs, '--ignore-no-formats-error', '-j', '--skip-download', url],
+                    { timeout: 60000, maxBuffer: 10 * 1024 * 1024 },
+                    (err, out) => resolve(out || ''));
+            });
+            if (stdout.trim()) break;
+            if (i === 0) {
+                console.log('ytdlpGetImages gagal, coba lagi (2/2):', url);
+                await new Promise(r => setTimeout(r, 3000));
+            }
+        }
+        if (!stdout.trim()) console.error('ytdlpGetImages gagal setelah 2 percobaan:', url);
+        const items = [];
+        for (const line of stdout.split('\n')) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('{')) continue;
+            try { items.push(JSON.parse(trimmed)); } catch (e) {}
+        }
+        // -j bisa keluar sebagai satu objek playlist berisi entries, atau
+        // satu baris JSON per item carousel — tangani keduanya.
+        const flat = [];
+        for (const d of items) {
+            if (Array.isArray(d.entries)) flat.push(...d.entries);
+            else flat.push(d);
+        }
+        const imgUrls = [];
+        for (const item of flat) {
+            const thumbs = item.thumbnails || [];
+            if (thumbs.length > 0 && thumbs[0].url) imgUrls.push(thumbs[0].url);
+            if (imgUrls.length >= 10) break;
+        }
+        if (imgUrls.length === 0) return { success: false };
+        fs.mkdirSync(tmpDir, { recursive: true });
+        const files = [];
+        for (let i = 0; i < imgUrls.length; i++) {
+            const filePath = path.join(tmpDir, `foto_${i + 1}.jpg`);
+            try {
+                const res = await fetch(imgUrls[i], {
+                    headers: { 'User-Agent': 'Mozilla/5.0' },
+                    signal: AbortSignal.timeout(30000),
+                });
+                if (!res.ok) continue;
+                const buf = Buffer.from(await res.arrayBuffer());
+                if (buf.length < 1024) continue;
+                fs.writeFileSync(filePath, buf);
+                files.push(filePath);
+            } catch (e) { console.error('download foto gagal:', e.message); }
+        }
+        if (files.length === 0) {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+            return { success: false };
+        }
+        return { success: true, files, tempDir: tmpDir };
+    } catch (err) {
+        console.error('ytdlpGetImages error:', err.message);
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}
+        return { success: false };
+    }
 }
 
 // Download video pada resolusi yang dipilih user (video+audio digabung
@@ -512,8 +754,11 @@ client.once('clientReady', async () => {
     });
     await registerCommands();
     // Link yang dikirim saat bot mati/restart tidak sampai ke messageCreate —
-    // proses yang belum terjawab (30 menit terakhir) supaya tidak hilang.
+    // proses yang belum terjawab (2 jam terakhir) supaya tidak hilang.
     try { await catchUpMissedLinks(); } catch (e) { console.error('catch-up error:', e.message); }
+    // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
+    // sudah pulih (probe 1 request, tidak membebani kuota).
+    try { await probeTikwm(); } catch (e) {}
 });
 
 // --- FITUR AUTO-DETECT LINK DARI CHAT ---
@@ -521,22 +766,75 @@ client.once('clientReady', async () => {
 // lain sempat lihat siapa yang kirim). Selama proses, bot cukup menampilkan
 // indikator "typing" (seperti "thinking" di slash command), tanpa pesan
 // loading publik yang nyangkut di channel.
+
+// Hapus pesan link user, dengan retry sekali (jeda 2 detik) kalau gagal.
+// Cuma hapus pesan yang berisi link dari domain yang didukung — jangan
+// pernah hapus pesan biasa. Return true kalau berhasil / sudah terhapus.
+async function tryDeleteMessage(message, label) {
+    if (!message || !message.deletable) return false;
+    const m = (message.content || '').match(/(https?:\/\/[^\s]+)/);
+    if (!m || !supportedDomains.some((d) => m[1].includes(d))) return false;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        try { await message.delete(); return true; }
+        catch (e) {
+            // 10008 = Unknown Message: pesannya sudah terhapus (mis. dihapus
+            // duluan oleh catch-up / percobaan sebelumnya) — bukan error.
+            if (e.code === 10008) return true;
+            console.error(`Gagal hapus pesan (${label}, percobaan ${attempt}):`, e.code || e.message);
+            if (attempt === 1) await new Promise((r) => setTimeout(r, 2000));
+        }
+    }
+    return false;
+}
+
+// Bersihkan pesan error bot ("❌ Gagal memproses media") untuk link yang
+// sama, supaya channel tidak dipenuhi error berulang. Dipanggil sebelum
+// kirim error baru (biar cuma ada 1 error per link) dan sesudah sukses
+// (error lama sudah tidak relevan lagi — link-nya akhirnya berhasil).
+// Cocokkan berdasarkan URL tanpa query string, karena IG/TikTok mengubah
+// param tracking (?gwpx=, ?cnvx=, ...) tiap kali link di-copy.
+function normalizeUrlKey(u) {
+    try {
+        const parsed = new URL(u);
+        return `${parsed.origin}${parsed.pathname.replace(/\/$/, '')}`;
+    } catch (e) { return u.split('?')[0].split('#')[0].replace(/\/$/, ''); }
+}
+async function cleanupOldErrorMessages(channel, targetUrl) {
+    if (!channel || !channel.messages || typeof channel.messages.fetch !== 'function') return;
+    const key = normalizeUrlKey(targetUrl);
+    let messages;
+    try { messages = await channel.messages.fetch({ limit: 50 }); } catch (e) { return; }
+    for (const msg of messages.values()) {
+        if (!msg.author || msg.author.id !== client.user.id) continue;
+        if (!msg.content || !msg.content.startsWith('❌ Gagal memproses media')) continue;
+        const m = msg.content.match(/(https?:\/\/[^\s<>]+)/);
+        if (!m || normalizeUrlKey(m[1]) !== key) continue;
+        try { await msg.delete(); } catch (e) {}
+    }
+}
+
 async function handleMediaMessage(message) {
     if (message.author.bot) return false;
-    const match = message.content.match(/(https?:\/\/[^\s]+)/);
-    if (!match) return false;
-    const targetUrl = match[1];
-    if (!supportedDomains.some((domain) => targetUrl.includes(domain))) return false;
+    // Satu pesan bisa berisi beberapa link (mis. 2 link TikTok sekaligus) —
+    // proses semuanya satu per satu, bukan cuma link pertama.
+    const targetUrls = [...new Set(
+        [...(message.content || '').matchAll(/(https?:\/\/[^\s]+)/g)].map((m) => m[1])
+    )].filter((u) => supportedDomains.some((domain) => u.includes(domain)));
+    if (!targetUrls.length) return false;
     if (handledMessageIds.has(message.id)) return false;
     handledMessageIds.add(message.id);
 
-    // PRIVASI: hapus pesan user LANGSUNG begitu link terbaca, sebelum
-    // orang lain sempat lihat siapa yang kirim link. Hasil tetap
-    // dikirim setelahnya; kalau gagal, link-nya tetap tampil di pesan
-    // error bot supaya bisa dicoba lagi.
-    try { await message.delete(); } catch (e) {}
-
+    // Auto-delete DIBALIKKAN 2026-11-29 (atas permintaan user), dioptimasi:
+    // hapus LANGSUNG begitu link terbaca, lalu coba lagi di akhir proses
+    // kalau masih ada (mis. hapus pertama gagal / bot sempat error).
+    let deleted = await tryDeleteMessage(message, 'awal');
+    let anySent = false;
+    for (let i = 0; i < targetUrls.length; i++) {
+    const targetUrl = targetUrls[i];
     const captionText = `<${targetUrl}>`;
+    // Tiap link: pulsa "typing" sekali di awal prosesnya (timer interval
+    // di atas bisa sudah berhenti setelah link sebelumnya selesai).
+    message.channel.sendTyping().catch(() => {});
     // Indikator "typing" (seperti "thinking" di slash command) — bukan
     // pesan loading publik. Typing Discord cuma tahan ~10 detik, jadi
     // diulang tiap 8 detik sampai proses selesai.
@@ -550,10 +848,12 @@ async function handleMediaMessage(message) {
     if (isTikTok) {
         const result = await getTikTok(targetUrl);
         if (result.success) {
+            // TikWM berhasil lagi setelah sempat limit — beri tahu user.
+            if (tikwmState.limited) await announceTikwmRecovered(message.channel);
             if (!result.isVideo) {
                 if (result.urls.length === 1) {
                     try {
-                        const renderData = await renderSingleTikTokSlide(result.urls[0], result.audioUrl, message.id);
+                        const renderData = await renderSingleTikTokSlide(result.urls[0], result.audioUrl, `${message.id}-${i}`);
                         const attachment = new AttachmentBuilder(renderData.outputPath, { name: 'slide_video.mp4' });
                         await message.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: [attachment] });
                         stopTyping();
@@ -563,13 +863,18 @@ async function handleMediaMessage(message) {
                         stopTyping();
                         await message.channel.send({ content: `❌ Gagal merender foto menjadi video.\n${captionText}` });
                     }
-                } else {
+                } else if (result.urls.length > 1) {
                     const attachments = result.urls.slice(0, 10).map((url, i) =>
                         new AttachmentBuilder(url, { name: `foto_${i + 1}.jpg` })
                     );
                     await message.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
                     stopTyping();
                     sent = true;
+                } else {
+                    // Postingan foto tapi TikWM tidak mengembalikan gambarnya
+                    // — jangan kirim file palsu, beri tahu user saja.
+                    stopTyping();
+                    await message.channel.send({ content: `❌ Gagal memproses media. Postingan ini foto tapi gambarnya tidak bisa diambil sekarang, coba kirim lagi nanti.\n${captionText}` });
                 }
             } else {
                 sent = await sendVideo({
@@ -581,8 +886,30 @@ async function handleMediaMessage(message) {
                 });
             }
         } else {
-            stopTyping();
-            await message.channel.send({ content: `❌ Gagal memproses media. Server down atau link tidak valid.\n${captionText}` });
+            // TikWM gagal (sering kena limit 10000/hari) — fallback ke yt-dlp (Engine 2)
+            console.log('TikWM gagal, fallback ke yt-dlp untuk:', targetUrl);
+            const fb = await getMultiMedia(targetUrl, false);
+            if (fb.success) {
+                sent = await sendVideo({
+                    captionText,
+                    videoUrl: fb.url,
+                    sourceUrl: targetUrl,
+                    send: (msg) => message.channel.send(msg),
+                    cleanup: stopTyping,
+                });
+            } else {
+                stopTyping();
+                await cleanupOldErrorMessages(message.channel, targetUrl);
+                if (result.limited) {
+                    // Kena limit harian: beri tahu user (sekali saja lewat
+                    // pengumuman channel) + jawab link ini dengan jelas,
+                    // jangan cuma "gagal memproses".
+                    await announceTikwmLimit(message.channel);
+                    await message.channel.send({ content: `⏳ Server TikTok lagi kena limit harian, jadi link ini belum bisa diproses. Coba kirim lagi nanti ya.\n${captionText}` });
+                } else {
+                    await message.channel.send({ content: `❌ Gagal memproses media. Server down atau link tidak valid.\n${captionText}` });
+                }
+            }
         }
     }
 
@@ -600,45 +927,99 @@ async function handleMediaMessage(message) {
                 cleanup: stopTyping,
             });
         } else {
-            stopTyping();
-            await message.channel.send({ content: `❌ Gagal memproses media. Server down atau link tidak valid.\n${captionText}` });
-        }
-    }
-
-    // Pengaman: pastikan indikator typing berhenti walau ada jalur yang
-    // kelewat. Pesan user sudah dihapus di awal (begitu link terbaca).
-    stopTyping();
-    return sent;
-}
-
-client.on('messageCreate', (message) => {
-    handleMediaMessage(message).catch((e) => console.error('handleMediaMessage error:', e.message));
-});
-
-// Link yang terlewat saat bot mati/restart: proses yang belum terjawab
-// (30 menit terakhir) supaya tidak hilang begitu saja.
-async function catchUpMissedLinks() {
-    const cutoff = Date.now() - 30 * 60 * 1000;
-    for (const guild of client.guilds.cache.values()) {
-        const channels = guild.channels.cache.filter((c) => c.isTextBased() && c.viewable);
-        for (const channel of channels.values()) {
-            let messages;
-            try { messages = await channel.messages.fetch({ limit: 5 }); } catch (e) { continue; }
-            const sorted = [...messages.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
-            for (const msg of sorted) {
-                if (msg.author.bot || msg.createdTimestamp < cutoff) continue;
-                if (handledMessageIds.has(msg.id)) continue;
-                const match = msg.content.match(/(https?:\/\/[^\s]+)/);
-                if (!match) continue;
-                const targetUrl = match[1];
-                if (!supportedDomains.some((d) => targetUrl.includes(d))) continue;
-                const answered = sorted.some((m) => m.author.id === client.user.id && m.createdTimestamp > msg.createdTimestamp && m.content.includes(targetUrl));
-                if (answered) continue;
-                try { await handleMediaMessage(msg); } catch (e) { console.error('catch-up error:', e.message); }
+            // Bukan video (mis. postingan foto / carousel IG) — coba kirim fotonya.
+            const imgs = await ytdlpGetImages(targetUrl);
+            if (imgs.success) {
+                const attachments = imgs.files.map((f, i) =>
+                    new AttachmentBuilder(f, { name: `foto_${i + 1}.jpg` })
+                );
+                await message.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                stopTyping();
+                fs.rmSync(imgs.tempDir, { recursive: true, force: true });
+                sent = true;
+            } else {
+                stopTyping();
+                await cleanupOldErrorMessages(message.channel, targetUrl);
+                await message.channel.send({ content: `❌ Gagal memproses media. Server down atau link tidak valid.\n${captionText}` });
             }
         }
     }
+
+    // Kalau link ini akhirnya berhasil, hapus pesan error lama untuk link
+    // yang sama — sudah tidak relevan lagi dan cuma mengotori channel.
+    if (sent) await cleanupOldErrorMessages(message.channel, targetUrl).catch(() => {});
+    if (sent) anySent = true;
+    } // akhir for (targetUrl of targetUrls)
+
+    // Pengaman: coba hapus lagi pesan user kalau hapus di awal gagal.
+    // (Jangan panggil stopTyping() di sini — stopTyping dideklarasi di
+    // dalam loop per-link, jadi panggilan di luar loop melempar
+    // ReferenceError di setiap pesan yang diproses.)
+    if (!deleted) await tryDeleteMessage(message, 'akhir');
+    return anySent;
 }
+
+client.on('messageCreate', (message) => {
+    handleMediaMessage(message).catch((e) => {
+        console.error('handleMediaMessage error:', e.message);
+        // Kalau prosesnya error di tengah jalan, tetap coba hapus pesannya
+        // — jangan sampai link ketinggalan gara-gara error. (Hanya di jalur
+        // error: jalur sukses sudah dihapus di awal + akhir proses, jadi
+        // jangan coba hapus lagi di sini — pesannya sudah tidak ada dan
+        // cuma menghasilkan error 10008 di log.)
+        tryDeleteMessage(message, 'post-error').catch(() => {});
+    });
+});
+
+// Link yang terlewat saat bot mati/restart: proses yang belum terjawab
+// (2 jam terakhir, 20 pesan per channel) supaya tidak hilang begitu saja.
+// Juga hapus pesan link yang sudah terjawab tapi pesannya masih ada —
+// itu penyebab "bot balik online tapi pesannya nggak kehapus".
+let catchUpRunning = false;
+async function catchUpMissedLinks() {
+    if (catchUpRunning) return;
+    catchUpRunning = true;
+    try {
+        const cutoff = Date.now() - 120 * 60 * 1000;
+        for (const guild of client.guilds.cache.values()) {
+            const channels = guild.channels.cache.filter((c) => c.isTextBased() && c.viewable);
+            for (const channel of channels.values()) {
+                let messages;
+                try { messages = await channel.messages.fetch({ limit: 20 }); } catch (e) { continue; }
+                const sorted = [...messages.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+                for (const msg of sorted) {
+                    if (msg.author.bot || msg.createdTimestamp < cutoff) continue;
+                    if (handledMessageIds.has(msg.id)) continue;
+                    const match = msg.content.match(/(https?:\/\/[^\s]+)/);
+                    if (!match) continue;
+                    const targetUrl = match[1];
+                    if (!supportedDomains.some((d) => targetUrl.includes(d))) continue;
+                    // Jawaban bot berupa embed (URL ada di deskripsi embed,
+                    // bukan di content pesan) — cek keduanya supaya pesan
+                    // yang sudah terjawab tidak diproses ulang jadi dobel.
+                    const answered = sorted.some((m) => m.author.id === client.user.id && m.createdTimestamp > msg.createdTimestamp && (m.content.includes(targetUrl) || (m.embeds || []).some((e) => (e.description || '').includes(targetUrl))));
+                    if (answered) {
+                        // Sudah dijawab bot tapi pesan aslinya masih ada —
+                        // hapus saja, jangan diproses ulang.
+                        await tryDeleteMessage(msg, 'catch-up-terjawab');
+                        continue;
+                    }
+                    try { await handleMediaMessage(msg); } catch (e) { console.error('catch-up error:', e.message); }
+                }
+            }
+        }
+    } finally {
+        catchUpRunning = false;
+    }
+}
+
+// Sweep berkala: bersihkan pesan link yang ketinggalan, mis. bot sempat
+// error / reconnect tanpa restart penuh (clientReady tidak jalan lagi).
+setInterval(() => {
+    catchUpMissedLinks().catch((e) => console.error('sweep error:', e.message));
+    // Cek berkala apakah limit TikWM sudah reset — umumkan kalau pulih.
+    probeTikwm().catch(() => {});
+}, 10 * 60 * 1000);
 
 // --- FITUR SLASH COMMANDS ---
 client.on('interactionCreate', async (interaction) => {
@@ -695,7 +1076,14 @@ client.on('interactionCreate', async (interaction) => {
 
     // HANDLER /usemp3
     if (commandName === 'usemp3') {
-        const result = isTikTok ? await getAudio(targetUrl) : await getMultiMedia(targetUrl, true);
+        let result = isTikTok ? await getAudio(targetUrl) : await getMultiMedia(targetUrl, true);
+        // Simpan status limit TikWM sebelum fallback menimpa `result`.
+        const tikwmAudioLimited = isTikTok && !!result.limited;
+        // TikWM gagal — fallback ke yt-dlp untuk audio TikTok
+        if (!result.success && isTikTok) {
+            console.log('TikWM audio gagal, fallback ke yt-dlp untuk:', targetUrl);
+            result = await getMultiMedia(targetUrl, true);
+        }
 
         if (result.success) {
             const dlUrl = result.url || targetUrl;
@@ -718,6 +1106,9 @@ client.on('interactionCreate', async (interaction) => {
                 await interaction.deleteReply();
                 if (result.tempDir) fs.rmSync(result.tempDir, { recursive: true, force: true });
             }
+        } else if (tikwmAudioLimited) {
+            await announceTikwmLimit(interaction.channel);
+            await interaction.editReply({ content: '⏳ Server TikTok lagi kena limit harian, jadi audio ini belum bisa diproses. Coba lagi nanti ya.' });
         } else {
             await interaction.editReply({ content: '❌ Gagal memproses media. Server down atau link tidak valid.' });
         }
@@ -729,6 +1120,8 @@ client.on('interactionCreate', async (interaction) => {
         if (isTikTok) {
             const result = await getTikTok(targetUrl);
             if (result.success) {
+                // TikWM berhasil lagi setelah sempat limit — beri tahu user.
+                if (tikwmState.limited) await announceTikwmRecovered(interaction.channel);
                 if (!result.isVideo) {
                     if (result.urls.length === 1) {
                         await interaction.editReply({ content: '⏳ Menyatukan foto & musik...' });
@@ -742,12 +1135,15 @@ client.on('interactionCreate', async (interaction) => {
                         } catch (renderErr) {
                             await interaction.editReply({ content: '❌ Gagal merender foto menjadi video.' });
                         }
-                    } else {
+                    } else if (result.urls.length > 1) {
                         const attachments = result.urls.slice(0, 10).map((url, i) => 
                             new AttachmentBuilder(url, { name: `foto_${i + 1}.jpg` })
                         );
                         await interaction.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
                         await interaction.deleteReply();
+                    } else {
+                        // Postingan foto tapi TikWM tidak mengembalikan gambarnya.
+                        await interaction.editReply({ content: '❌ Gagal memproses media. Postingan ini foto tapi gambarnya tidak bisa diambil sekarang, coba kirim lagi nanti.' });
                     }
                 } else {
                     await sendVideo({
@@ -759,7 +1155,23 @@ client.on('interactionCreate', async (interaction) => {
                     });
                 }
             } else {
-                await interaction.editReply({ content: '❌ Gagal memproses media. Server down atau link tidak valid.' });
+                // TikWM gagal (sering kena limit 10000/hari) — fallback ke yt-dlp (Engine 2)
+                console.log('TikWM gagal, fallback ke yt-dlp untuk:', targetUrl);
+                const fb = await getMultiMedia(targetUrl, false);
+                if (fb.success) {
+                    await sendVideo({
+                        captionText,
+                        videoUrl: fb.url,
+                        sourceUrl: targetUrl,
+                        send: (msg) => interaction.channel.send(msg),
+                        cleanup: () => interaction.deleteReply(),
+                    });
+                } else if (result.limited) {
+                    await announceTikwmLimit(interaction.channel);
+                    await interaction.editReply({ content: '⏳ Server TikTok lagi kena limit harian, jadi link ini belum bisa diproses. Coba lagi nanti ya.' });
+                } else {
+                    await interaction.editReply({ content: '❌ Gagal memproses media. Server down atau link tidak valid.' });
+                }
             }
         } else {
             // EKSEKUSI MULTI-MEDIA (IG, YT, DLL) — aturan sama seperti TikTok.
@@ -819,7 +1231,18 @@ client.on('interactionCreate', async (interaction) => {
                     cleanup: () => interaction.deleteReply(),
                 });
             } else {
-                await interaction.editReply({ content: '❌ Gagal memproses media. Server down atau link tidak valid.' });
+                // Bukan video (mis. postingan foto / carousel IG) — coba kirim fotonya.
+                const imgs = await ytdlpGetImages(targetUrl);
+                if (imgs.success) {
+                    const attachments = imgs.files.map((f, i) =>
+                        new AttachmentBuilder(f, { name: `foto_${i + 1}.jpg` })
+                    );
+                    await interaction.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                    await interaction.deleteReply();
+                    fs.rmSync(imgs.tempDir, { recursive: true, force: true });
+                } else {
+                    await interaction.editReply({ content: '❌ Gagal memproses media. Server down atau link tidak valid.' });
+                }
             }
         }
     }

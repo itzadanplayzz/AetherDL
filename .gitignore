@@ -5,4 +5,8 @@ bot.log
 bot.pid
 temp_*/
 temp_audio_*/
+temp_attach_*/
+tikwm-state.json
 bin/
+keepalive.log
+bot.log.old
