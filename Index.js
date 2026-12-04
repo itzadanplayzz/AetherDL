@@ -41,17 +41,6 @@ const supportedDomains = ['tiktok.com', 'instagram.com', 'youtube.com', 'youtu.b
 // bersamaan dengan scan catch-up setelah restart).
 const handledMessageIds = new Set();
 
-// Channel bot yang dibersihkan obrolannya — daftar eksplisit di file
-// (bukan otomatis dari channel mana pun bot pernah proses link, karena
-// link bisa dipaste di channel umum dan obrolan di sana TIDAK boleh
-// dihapus). Nama channel yang jelas-jelas channel bot (#bot, #test-bot)
-// juga ikut dibersihkan walau belum ada di daftar.
-const BOT_CHANNELS_FILE = path.join(__dirname, 'bot-channels.json');
-let botChannelIds = new Set();
-try {
-    const parsed = JSON.parse(fs.readFileSync(BOT_CHANNELS_FILE, 'utf8'));
-    if (Array.isArray(parsed)) botChannelIds = new Set(parsed.filter((id) => typeof id === 'string'));
-} catch (e) {}
 
 // Tombol link Discord maksimal 512 karakter — URL CDN (IG scontent /
 // googlevideo) sering 800+ karakter dan bikin crash 50035 kalau dipaksa
@@ -777,11 +766,6 @@ client.once('clientReady', async () => {
         status: 'online',
     });
     await registerCommands();
-    // Bersihkan obrolan user yang sudah menumpuk — timer dipasang DI SINI
-    // (sebelum catch-up), supaya tetap jalan walau catch-up nyangkut di
-    // fetch TikWM yang lama. Pesan berisi link tidak dihapus cleanup (itu
-    // urusan pipeline link / catch-up), jadi link yang belum terjawab aman.
-    setTimeout(() => cleanupUserChat().catch((e) => console.error('cleanup error:', e.message)), 60 * 1000);
     // Link yang dikirim saat bot mati/restart tidak sampai ke messageCreate —
     // proses yang belum terjawab (2 jam terakhir) supaya tidak hilang.
     try { await catchUpMissedLinks(); } catch (e) { console.error('catch-up error:', e.message); }
@@ -1042,88 +1026,6 @@ async function catchUpMissedLinks() {
     }
 }
 
-// --- BERSIHKAN OBROLAN USER TIAP 2 JAM (2026-12-01, permintaan user) ---
-// Channel bot bukan tempat ngobrol — tiap 2 jam, hapus semua pesan yang
-// BUKAN dari bot ini, supaya yang tersisa cuma riwayat hasil bot.
-// Cuma jalan di channel tempat bot aktif (pernah proses link/command di
-// sana, atau ada pesan bot di 100 pesan terakhir) — channel lain (mis.
-// #announcement) tidak disentuh. Pesan yang di-pin tidak dihapus.
-let channelCleanupRunning = false;
-async function cleanupUserChat() {
-    if (channelCleanupRunning) return;
-    channelCleanupRunning = true;
-    console.log(`🧹 cleanup: mulai sweep (${botChannelIds.size} channel bot terlacak)`);
-    try {
-        const twoWeeks = 14 * 24 * 60 * 60 * 1000;
-        // Nama channel yang jelas-jelas channel bot (mis. #bot, #test-bot)
-        // — dianggap channel bot walau belum ada di daftar terlacak.
-        const isBotChannelName = (name) => /(^|[-_])bot([-_]|$)/i.test(name || '');
-        for (const guild of client.guilds.cache.values()) {
-            const channels = guild.channels.cache.filter((c) => c.isTextBased() && c.viewable);
-            for (const channel of channels.values()) {
-                if (typeof channel.messages?.fetch !== 'function') continue;
-                // Cuma channel bot yang dibersihkan: ada di daftar
-                // eksplisit, atau namanya jelas channel bot (#bot,
-                // #test-bot). Channel umum TIDAK disentuh walau bot
-                // pernah kirim hasil di sana.
-                let messages;
-                try { messages = await channel.messages.fetch({ limit: 100 }); } catch (e) { console.log(`🧹 cleanup: fetch gagal #${channel.name}:`, e.code || e.message); continue; }
-                if (messages.size === 0) continue;
-                const isBotChannel = botChannelIds.has(channel.id) ||
-                    isBotChannelName(channel.name);
-                if (!isBotChannel) continue;
-                console.log(`🧹 cleanup: proses #${channel.name} (${channel.id}), ${messages.size} pesan terakhir`);
-                let totalDeleted = 0;
-                // Hapus pesan user per halaman (100 pesan), sampai 5 halaman
-                // (500 pesan) per sweep — cukup untuk obrolan 2 jam.
-                let before = undefined;
-                for (let page = 0; page < 5; page++) {
-                    const pageMsgs = page === 0 ? messages : await channel.messages.fetch({ limit: 100, before }).catch(() => null);
-                    if (!pageMsgs || pageMsgs.size === 0) break;
-                    const userMsgs = [...pageMsgs.values()].filter((m) => {
-                        if (m.author.id === client.user.id || m.pinned) return false;
-                        // Pesan berisi link media bukan urusan cleanup —
-                        // itu dihapus/diproses pipeline link & catch-up,
-                        // jadi jangan hapus di sini (biar link yang belum
-                        // terjawab tidak hilang kalau cleanup jalan duluan).
-                        const lm = (m.content || '').match(/(https?:\/\/[^\s]+)/);
-                        if (lm && supportedDomains.some((d) => lm[1].includes(d))) return false;
-                        return true;
-                    });
-                    if (userMsgs.length > 0) {
-                        const now = Date.now();
-                        const bulkable = userMsgs.filter((m) => now - m.createdTimestamp < twoWeeks);
-                        const old = userMsgs.filter((m) => now - m.createdTimestamp >= twoWeeks);
-                        if (bulkable.length === 1) {
-                            try { await bulkable[0].delete(); totalDeleted++; } catch (e) {}
-                        } else if (bulkable.length > 1) {
-                            try {
-                                const deleted = await channel.bulkDelete(bulkable, true);
-                                totalDeleted += deleted.size;
-                            } catch (e) {
-                                console.error(`cleanup: bulkDelete gagal di #${channel.name}:`, e.code || e.message);
-                                for (const m of bulkable) {
-                                    try { await m.delete(); totalDeleted++; } catch (err) {}
-                                }
-                            }
-                        }
-                        // Pesan >14 hari tidak bisa bulkDelete — hapus satu-satu.
-                        for (const m of old) {
-                            try { await m.delete(); totalDeleted++; } catch (e) {}
-                        }
-                    }
-                    before = pageMsgs.last().id;
-                    if (pageMsgs.size < 100) break;
-                }
-                console.log(`🧹 cleanup: selesai #${channel.name} — hapus ${totalDeleted} pesan user`);
-                if (totalDeleted > 0) console.log(`🧹 cleanup: hapus ${totalDeleted} pesan user di #${channel.name} (${channel.id})`);
-            }
-        }
-    } finally {
-        channelCleanupRunning = false;
-    }
-}
-
 // Sweep berkala: bersihkan pesan link yang ketinggalan, mis. bot sempat
 // error / reconnect tanpa restart penuh (clientReady tidak jalan lagi).
 setInterval(() => {
@@ -1132,10 +1034,6 @@ setInterval(() => {
     probeTikwm().catch(() => {});
 }, 10 * 60 * 1000);
 
-// Bersihkan obrolan user tiap 2 jam (permintaan user 2026-12-01).
-setInterval(() => {
-    cleanupUserChat().catch((e) => console.error('cleanup error:', e.message));
-}, 2 * 60 * 60 * 1000);
 
 // --- FITUR SLASH COMMANDS ---
 client.on('interactionCreate', async (interaction) => {
