@@ -7,6 +7,8 @@ temp_*/
 temp_audio_*/
 temp_attach_*/
 tikwm-state.json
+tikwm-queue.json
+peer.txt
 bin/
 keepalive.log
 bot.log.old
