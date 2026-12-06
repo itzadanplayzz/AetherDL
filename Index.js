@@ -222,15 +222,25 @@ const client = new Client({
 // TikTok yang berhasil). State disimpan di file supaya pengumuman tidak
 // dobel walau bot restart (bot restart tiap ~10 menit).
 const TIKWM_STATE_FILE = path.join(__dirname, 'tikwm-state.json');
-let tikwmState = { limited: false, announced: false, channelId: null, probeOkStreak: 0 };
+let tikwmState = { limited: false, announced: false, channelId: null, probeOkStreak: 0, limitMsgId: null, recoveredMsgId: null, recoveredMsgTs: null, recoveredChannelId: null };
 try {
     const parsed = JSON.parse(fs.readFileSync(TIKWM_STATE_FILE, 'utf8'));
     if (parsed && typeof parsed.limited === 'boolean') {
-        tikwmState = { limited: parsed.limited, announced: !!parsed.announced, channelId: parsed.channelId || null, probeOkStreak: parsed.probeOkStreak || 0 };
+        tikwmState = { limited: parsed.limited, announced: !!parsed.announced, channelId: parsed.channelId || null, probeOkStreak: parsed.probeOkStreak || 0, limitMsgId: parsed.limitMsgId || null, recoveredMsgId: parsed.recoveredMsgId || null, recoveredMsgTs: parsed.recoveredMsgTs || null, recoveredChannelId: parsed.recoveredChannelId || null };
     }
 } catch (e) {}
 function saveTikwmState() {
     try { fs.writeFileSync(TIKWM_STATE_FILE, JSON.stringify(tikwmState)); } catch (e) {}
+}
+// Hapus satu pesan bot berdasarkan channel + message id (best-effort:
+// pesan sudah dihapus / tidak ada akses -> abaikan).
+async function deleteMessageById(channelId, messageId) {
+    if (!channelId || !messageId) return;
+    try {
+        const ch = await client.channels.fetch(channelId);
+        const msg = await ch.messages.fetch(messageId);
+        await msg.delete();
+    } catch (e) {}
 }
 async function announceTikwmLimit(channel) {
     if (!channel || tikwmState.announced) return false;
@@ -239,20 +249,50 @@ async function announceTikwmLimit(channel) {
     tikwmState.channelId = channel.id;
     saveTikwmState();
     try {
-        await channel.send('⏳ TikTok downloads are temporarily unavailable — daily limit reached. Links will be queued and processed automatically once service resumes.');
+        const msg = await channel.send('⏳ TikTok downloads are temporarily unavailable — daily limit reached. Links will be queued and processed automatically once service resumes.');
+        if (msg && msg.id) {
+            tikwmState.limitMsgId = msg.id;
+            saveTikwmState();
+        }
     } catch (e) {}
     return true;
 }
 async function announceTikwmRecovered(channel) {
     if (!tikwmState.limited) return;
     const wasAnnounced = tikwmState.announced;
-    tikwmState = { limited: false, announced: false, channelId: null, probeOkStreak: 0 };
+    const oldLimitMsgId = tikwmState.limitMsgId || null;
+    const oldLimitChannelId = tikwmState.channelId || (channel && channel.id) || null;
+    tikwmState = { limited: false, announced: false, channelId: null, probeOkStreak: 0, limitMsgId: null, recoveredMsgId: null, recoveredMsgTs: null, recoveredChannelId: null };
     saveTikwmState();
+    // Hapus pesan hourglass pengumuman limit (best-effort) supaya channel
+    // tidak penuh pesan status yang sudah kedaluwarsa.
+    if (wasAnnounced) await deleteMessageById(oldLimitChannelId, oldLimitMsgId);
     // Kalau limitnya tidak pernah diumumkan, jangan umumkan "udah bisa"
     // juga — user tidak pernah tahu sempat limit.
     if (wasAnnounced && channel) {
         try {
-            await channel.send('✅ TikTok downloads are back online. Feel free to send TikTok links as usual.');
+            const msg = await channel.send('✅ TikTok downloads are back online. Feel free to send TikTok links as usual.');
+            if (msg && msg.id) {
+                tikwmState.recoveredMsgId = msg.id;
+                tikwmState.recoveredMsgTs = Date.now();
+                tikwmState.recoveredChannelId = channel.id;
+                saveTikwmState();
+                // Hapus pesan "udah bisa" setelah 30 menit (best-effort).
+                // Kalau bot restart sebelum timer jalan, sapuan backstop
+                // di probeTikwm yang menghapusnya.
+                setTimeout(async () => {
+                    try {
+                        if (tikwmState.recoveredMsgId !== msg.id) return;
+                        await deleteMessageById(channel.id, msg.id);
+                    } catch (e) {}
+                    if (tikwmState.recoveredMsgId === msg.id) {
+                        tikwmState.recoveredMsgId = null;
+                        tikwmState.recoveredMsgTs = null;
+                        tikwmState.recoveredChannelId = null;
+                        saveTikwmState();
+                    }
+                }, 30 * 60 * 1000);
+            }
         } catch (e) {}
     }
     // Proses link yang sempat antri selama limit.
@@ -367,6 +407,20 @@ async function processTikwmQueue() {
 // yang sudah dikenal (bukan link user).
 const TIKWM_PROBE_URL = 'https://vt.tiktok.com/ZSsUkn8p7/';
 async function probeTikwm() {
+    // Backstop: hapus pesan "udah bisa" yang umurnya sudah >= 30 menit
+    // (mis. bot restart sebelum setTimeout di announceTikwmRecovered
+    // jalan). Probe jalan tiap 10 menit + saat startup, jadi penghapusan
+    // tetap jalan walau bot restart.
+    if (tikwmState.recoveredMsgId && tikwmState.recoveredMsgTs && Date.now() - tikwmState.recoveredMsgTs >= 30 * 60 * 1000) {
+        const msgId = tikwmState.recoveredMsgId;
+        await deleteMessageById(tikwmState.recoveredChannelId, msgId);
+        if (tikwmState.recoveredMsgId === msgId) {
+            tikwmState.recoveredMsgId = null;
+            tikwmState.recoveredMsgTs = null;
+            tikwmState.recoveredChannelId = null;
+            saveTikwmState();
+        }
+    }
     try {
         const res = await fetch(`https://tikwm.com/api/?url=${encodeURIComponent(TIKWM_PROBE_URL)}&hd=1`, {
             headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
@@ -386,7 +440,7 @@ async function probeTikwm() {
                     try { ch = await client.channels.fetch(tikwmState.channelId); } catch (e) {}
                 }
                 if (ch) await announceTikwmRecovered(ch);
-                else { tikwmState = { limited: false, announced: false, channelId: null, probeOkStreak: 0 }; saveTikwmState(); }
+                else { tikwmState = { limited: false, announced: false, channelId: null, probeOkStreak: 0, limitMsgId: null, recoveredMsgId: null, recoveredMsgTs: null, recoveredChannelId: null }; saveTikwmState(); }
             }
             return true;
         }
