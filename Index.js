@@ -790,10 +790,29 @@ async function getMultiMedia(url, isAudioOnly = false) {
 // yt-dlp gagal dengan "No video formats found!" kalau postingannya cuma
 // foto — padahal foto-fotonya ada di `thumbnails` info dict. Pakai
 // --ignore-no-formats-error -j supaya info dict tetap keluar, ambil
-// thumbnail terbesar tiap item (thumbnails[0] = ukuran penuh, mis. 1080px),
+// thumbnail TERBESAR tiap item (thumbnails[0] itu yang PALING KECIL),
 // download ke file lokal .jpg (URL CDN-nya berakhiran .heic tapi isinya
 // JPEG — download lokal + nama .jpg supaya Discord kenali sebagai gambar).
 // Kembalikan { success: true, files: [...], tempDir } atau { success: false }.
+// Pilih thumbnail resolusi TERBESAR dari satu item. yt-dlp mengembalikan
+// `thumbnails` urut dari kecil ke besar, jadi thumbnails[0] itu yang PALING
+// KECIL (pernah bikin /picture burik). Kalau width/height ada, pilih yang
+// luasnya paling besar; kalau tidak ada, utamakan URL bertanda resolusi asli
+// (origin/maxres), kalau tidak ada juga ambil yang terakhir (paling besar
+// menurut urutan yt-dlp).
+function pickBestThumb(thumbs) {
+    const withSize = thumbs.filter(t => t && t.url && Number(t.width) > 0 && Number(t.height) > 0);
+    if (withSize.length > 0) {
+        return withSize.reduce((a, b) =>
+            (Number(a.width) * Number(a.height) >= Number(b.width) * Number(b.height)) ? a : b);
+    }
+    const origin = thumbs.find(t => t && t.url && /origin|maxres/i.test(t.url));
+    if (origin) return origin;
+    for (let i = thumbs.length - 1; i >= 0; i--) {
+        if (thumbs[i] && thumbs[i].url) return thumbs[i];
+    }
+    return null;
+}
 async function ytdlpGetImages(url) {
     const tmpDir = path.join(__dirname, `temp_images_${Date.now()}`);
     try {
@@ -828,9 +847,13 @@ async function ytdlpGetImages(url) {
             else flat.push(d);
         }
         const imgUrls = [];
+        const seenUrls = new Set();
         for (const item of flat) {
-            const thumbs = item.thumbnails || [];
-            if (thumbs.length > 0 && thumbs[0].url) imgUrls.push(thumbs[0].url);
+            const best = pickBestThumb(item.thumbnails || []);
+            if (best && best.url && !seenUrls.has(best.url)) {
+                seenUrls.add(best.url);
+                imgUrls.push(best.url);
+            }
             if (imgUrls.length >= 10) break;
         }
         if (imgUrls.length === 0) return { success: false };
