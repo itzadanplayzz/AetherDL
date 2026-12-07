@@ -360,6 +360,19 @@ async function processTikwmQueue() {
             }
             continue;
         }
+        if (item.kind === 'picture') {
+            const result = await getTikTok(item.url);
+            if (!result.success && result.limited) return;
+            queue = queue.filter(q => q !== item);
+            saveTikwmQueue(queue);
+            if (result.success && !result.isVideo && result.urls.length > 0) {
+                try {
+                    const attachments = result.urls.slice(0, 10).map((url, i) => new AttachmentBuilder(url, { name: `foto_${i + 1}.jpg` }));
+                    await channel.send({ content: `${mention}Here are your queued TikTok pictures:`, embeds: [platformEmbed(item.url, item.url)], files: attachments });
+                } catch (e) {}
+            }
+            continue;
+        }
         const result = await getTikTok(item.url);
         if (!result.success && result.limited) return;
         queue = queue.filter(q => q !== item);
@@ -553,6 +566,14 @@ const commands = [
         .setName('usemp3')
         .setDescription('Unduh Audio MP3 (TikTok, IG, YT, X, FB, dll)')
         .addStringOption(option => 
+            option.setName('link')
+                .setDescription('Masukkan link media')
+                .setRequired(true)),
+
+    new SlashCommandBuilder()
+        .setName('picture')
+        .setDescription('Download Pictures (TikTok photo slides, IG, etc.)')
+        .addStringOption(option =>
             option.setName('link')
                 .setDescription('Masukkan link media')
                 .setRequired(true)),
@@ -1227,11 +1248,11 @@ client.on('interactionCreate', async (interaction) => {
             fields: [
                 {
                     name: 'Cara pakai',
-                    value: '**1. Paste link langsung di chat** — bot otomatis proses. Pesan link kamu langsung dihapus begitu dibaca (privasi, biar tidak kelihatan siapa yang minta).\n**2. Pakai slash command:** `/use <link>`, `/usemp4 <link>`, atau `/usemp3 <link>`.',
+                    value: '**1. Paste link langsung di chat** — bot otomatis proses. Pesan link kamu langsung dihapus begitu dibaca (privasi, biar tidak kelihatan siapa yang minta).\n**2. Pakai slash command:** `/use <link>`, `/usemp4 <link>`, `/usemp3 <link>`, atau `/picture <link>`.',
                 },
                 {
                     name: 'Perintah',
-                    value: '`/use <link>` — Download video (bisa pilih resolusi)\n`/usemp4 <link>` — Download video sebagai MP4 (bisa pilih resolusi)\n`/usemp3 <link>` — Download audio sebagai MP3\n`/help` — Panduan ini',
+                    value: '`/use <link>` — Download video (bisa pilih resolusi)\n`/usemp4 <link>` — Download video sebagai MP4 (bisa pilih resolusi)\n`/usemp3 <link>` — Download audio sebagai MP3\n`/picture <link>` — Download pictures as images\n`/help` — Panduan ini',
                 },
                 {
                     name: 'Resolusi',
@@ -1306,6 +1327,59 @@ client.on('interactionCreate', async (interaction) => {
             await interaction.editReply({ content: '⏳ Your link has been queued and will be processed automatically once TikTok is back.' });
         } else {
             await interaction.editReply({ content: '❌ Failed to process media. Server unavailable or invalid link.' });
+        }
+        return;
+    }
+
+    // HANDLER /picture — kirim foto mentah sebagai attachment (tanpa
+    // digabung jadi video seperti /use). TikTok slide -> foto-foto dari
+    // TikWM; non-TikTok -> ytdlpGetImages (Engine 2b).
+    if (commandName === 'picture') {
+        if (isTikTok) {
+            const result = await getTikTok(targetUrl);
+            if (result.success) {
+                // TikWM berhasil lagi setelah sempat limit — beri tahu user.
+                if (tikwmState.limited) await announceTikwmRecovered(interaction.channel);
+                if (!result.isVideo) {
+                    if (result.urls.length > 0) {
+                        const attachments = result.urls.slice(0, 10).map((url, i) =>
+                            new AttachmentBuilder(url, { name: `foto_${i + 1}.jpg` })
+                        );
+                        await interaction.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                        await interaction.deleteReply();
+                    } else {
+                        await interaction.editReply({ content: '❌ Could not retrieve the photos from this post. Please try again later.' });
+                    }
+                } else {
+                    await interaction.editReply({ content: '❌ This looks like a video — use /use to download it.' });
+                }
+            } else {
+                // TikWM gagal — fallback ke yt-dlp foto (Engine 2b).
+                console.log('TikWM gagal, fallback ke yt-dlp foto untuk:', targetUrl);
+                const fb = await ytdlpGetImages(targetUrl);
+                if (fb.success) {
+                    const attachments = fb.files.map((file, i) => new AttachmentBuilder(file, { name: `foto_${i + 1}.jpg` }));
+                    await interaction.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                    await interaction.deleteReply();
+                    fs.rmSync(fb.tempDir, { recursive: true, force: true });
+                } else if (result.limited) {
+                    queueTikwmLink({ url: targetUrl, channelId: interaction.channel.id, userId: interaction.user.id, kind: 'picture' });
+                    await announceTikwmLimit(interaction.channel);
+                    await interaction.editReply({ content: '⏳ Your link has been queued and will be processed automatically once TikTok is back.' });
+                } else {
+                    await interaction.editReply({ content: '❌ Failed to process media. Server unavailable or invalid link.' });
+                }
+            }
+        } else {
+            const result = await ytdlpGetImages(targetUrl);
+            if (result.success) {
+                const attachments = result.files.map((file, i) => new AttachmentBuilder(file, { name: `foto_${i + 1}.jpg` }));
+                await interaction.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                await interaction.deleteReply();
+                fs.rmSync(result.tempDir, { recursive: true, force: true });
+            } else {
+                await interaction.editReply({ content: '❌ Failed to process media. Server unavailable or invalid link.' });
+            }
         }
         return;
     }
