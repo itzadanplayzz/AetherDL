@@ -137,10 +137,15 @@ function platformEmbed(targetUrl, description) {
 // - `expire=` sudah lewat -> URL mati, jangan attach.
 // - HEAD 200 + content-type bukan video (mis. audio/mpeg, text/html) ->
 //   jangan attach (pernah: URL musik / halaman error).
-// - HEAD 403 / tidak bisa dicek dari VM -> tetap attach, Discord yang
-//   download (pernah: video bagus di-403 dari VM tapi jalan di Discord).
+// - HEAD 403/503 / tidak bisa dicek dari VM -> coba Range GET bytes=0-1023
+//   (batalkan body, jangan download video): content-type video / 206 ->
+//   URL bagus; content-type bukan video -> URL mati, jangan attach;
+//   Range GET gagal total -> tetap attach, Discord yang download.
 // (2026-11-30: validasi download-penuh sempat menolak video bagus karena
-// VM dapat 403 dari CDN TikTok — user tes link malah tidak dapat hasil.)
+// VM dapat 403 dari CDN TikTok — user tes link malah tidak dapat hasil.
+// 2026-12-07: fix 504 byte dari Adan, bridge #281 — HEAD dari VM sering
+// 503 padahal video bagus (HEAD 503 tapi GET 200 video/mp4 21 MB), dan
+// file 504 byte terjadi karena URL rusak di-attach buta.)
 async function checkVideoUrl(videoUrl) {
     try {
         const u = new URL(videoUrl);
@@ -149,10 +154,11 @@ async function checkVideoUrl(videoUrl) {
             return { invalid: true, reason: 'URL kedaluwarsa' };
         }
     } catch (e) {}
+    const UA = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' };
     try {
         const res = await fetch(videoUrl, {
             method: 'HEAD',
-            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+            headers: UA,
             signal: AbortSignal.timeout(10000),
         });
         if (res.ok) {
@@ -162,10 +168,29 @@ async function checkVideoUrl(videoUrl) {
             }
             const len = res.headers.get('content-length');
             if (len && parseInt(len, 10) > MAX_ATTACH_BYTES) return { tooBig: true, size: parseInt(len, 10) };
+            return { ok: true };
         }
-        // res tidak ok (mis. 403 dari VM) -> bukan bukti URL mati; attach saja.
+        // HEAD tidak ok (mis. 403/503 dari VM) -> bukan bukti URL mati;
+        // lanjut ke Range GET di bawah sebelum memutuskan attach.
     } catch (e) {
-        // Tidak bisa dicek dari VM -> attach saja, Discord yang download.
+        // HEAD gagal (network/timeout) -> lanjut ke Range GET di bawah.
+    }
+    try {
+        const res = await fetch(videoUrl, {
+            headers: { ...UA, Range: 'bytes=0-1023' },
+            signal: AbortSignal.timeout(10000),
+        });
+        try { await res.body?.cancel(); } catch (e) {}
+        const ctype = (res.headers.get('content-type') || '').toLowerCase();
+        if (ctype && !ctype.startsWith('video/') && ctype !== 'application/octet-stream') {
+            return { invalid: true, reason: `content-type ${ctype} (Range GET)` };
+        }
+        if (res.status === 206 || ctype.startsWith('video/') || ctype === 'application/octet-stream') {
+            return { ok: true };
+        }
+        // Range GET tanpa content-type / status tak meyakinkan -> attach saja.
+    } catch (e) {
+        // Range GET gagal total (network / 403 / 503 / timeout) -> attach saja.
     }
     return { ok: true };
 }
