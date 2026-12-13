@@ -79,6 +79,10 @@ async function shortenUrl(longUrl) {
 // diterima Discord). Video resolusi asli di bawah itu langsung dikirim
 // sebagai file ke pesan; di atas itu kirim tombol link buat download web.
 const MAX_ATTACH_BYTES = 25 * 1024 * 1024;
+// Video asli tidak mungkin sekecil ini — di bawah ini pasti halaman error
+// (kasus 2026-12-13: CDN TikTok balas 403 + HTML 425 byte, Discord
+// men-download persis itu dan user dapat video.mp4 425 byte).
+const MIN_VIDEO_BYTES = 10 * 1024;
 
 // Ukuran file dari URL remote (HEAD, fallback Range) — null kalau tidak bisa.
 async function getRemoteSize(url) {
@@ -132,20 +136,27 @@ function platformEmbed(targetUrl, description) {
 }
 
 // Cek URL video SEBELUM di-attach — tapi JANGAN download videonya di bot:
-// CDN TikTok memblokir egress VM ini (403), padahal Discord bisa download
-// URL yang sama. Jadi validasi cuma dari header + masa berlaku URL:
+// validasi cuma dari header + masa berlaku URL + byte pertama body:
 // - `expire=` sudah lewat -> URL mati, jangan attach.
 // - HEAD 200 + content-type bukan video (mis. audio/mpeg, text/html) ->
 //   jangan attach (pernah: URL musik / halaman error).
-// - HEAD 403/503 / tidak bisa dicek dari VM -> coba Range GET bytes=0-1023
-//   (batalkan body, jangan download video): content-type video / 206 ->
-//   URL bagus; content-type bukan video -> URL mati, jangan attach;
-//   Range GET gagal total -> tetap attach, Discord yang download.
+// - HEAD 200 tapi content-length mungil (<10KB) -> halaman error.
+// - HEAD 403/503 / tidak bisa dicek dari VM -> coba Range GET bytes=0-1023:
+//   status >=400 -> URL mati (2026-12-13: URL CDN TikTok dari yt-dlp
+//   balas 403 + HTML 425 byte ke bot DAN ke Discord — attach URL seperti
+//   itu = user dapat video.mp4 425 byte); content-type bukan video ->
+//   mati; body diawali '<' (HTML/XML) -> mati; total ukuran mungil ->
+//   mati; 206 / content-type video -> URL bagus.
+// - Range GET gagal total (network) -> { unknown }: sendVideo coba
+//   download lokal via yt-dlp dulu, attach URL cuma jadi jalan terakhir.
 // (2026-11-30: validasi download-penuh sempat menolak video bagus karena
 // VM dapat 403 dari CDN TikTok — user tes link malah tidak dapat hasil.
 // 2026-12-07: fix 504 byte dari Adan, bridge #281 — HEAD dari VM sering
-// 503 padahal video bagus (HEAD 503 tapi GET 200 video/mp4 21 MB), dan
-// file 504 byte terjadi karena URL rusak di-attach buta.)
+// 503 padahal video bagus (HEAD 503 tapi GET 200 video/mp4 21 MB).
+// 2026-12-13: 425 byte keulang lewat fallback yt-dlp saat TikWM limit —
+// URL CDN hasil --get-url tidak bisa di-fetch Discord (403), tapi yt-dlp
+// sendiri bisa download file aslinya, jadi sendVideo sekarang download
+// lokal kalau URL tidak layak attach.)
 async function checkVideoUrl(videoUrl) {
     try {
         const u = new URL(videoUrl);
@@ -168,6 +179,7 @@ async function checkVideoUrl(videoUrl) {
             }
             const len = res.headers.get('content-length');
             if (len && parseInt(len, 10) > MAX_ATTACH_BYTES) return { tooBig: true, size: parseInt(len, 10) };
+            if (len && parseInt(len, 10) < MIN_VIDEO_BYTES) return { invalid: true, reason: `ukuran mungil ${len} byte (HEAD)` };
             return { ok: true };
         }
         // HEAD tidak ok (mis. 403/503 dari VM) -> bukan bukti URL mati;
@@ -180,19 +192,58 @@ async function checkVideoUrl(videoUrl) {
             headers: { ...UA, Range: 'bytes=0-1023' },
             signal: AbortSignal.timeout(10000),
         });
-        try { await res.body?.cancel(); } catch (e) {}
+        // Status error = URL mati buat siapa pun yang fetch polos,
+        // termasuk Discord (kasus 425 byte 2026-12-13). Jangan attach.
+        if (res.status >= 400) {
+            try { await res.body?.cancel(); } catch (e) {}
+            return { invalid: true, reason: `Range GET status ${res.status}` };
+        }
         const ctype = (res.headers.get('content-type') || '').toLowerCase();
         if (ctype && !ctype.startsWith('video/') && ctype !== 'application/octet-stream') {
+            try { await res.body?.cancel(); } catch (e) {}
             return { invalid: true, reason: `content-type ${ctype} (Range GET)` };
         }
+        // Total ukuran dari content-range (206) / content-length (200).
+        let total = null;
+        const cr = res.headers.get('content-range');
+        if (cr && cr.includes('/')) total = parseInt(cr.split('/')[1], 10);
+        if (!total && res.status === 200) {
+            const len = res.headers.get('content-length');
+            if (len) total = parseInt(len, 10);
+        }
+        if (total && total < MIN_VIDEO_BYTES) {
+            try { await res.body?.cancel(); } catch (e) {}
+            return { invalid: true, reason: `ukuran mungil ${total} byte (Range GET)` };
+        }
+        if (total && total > MAX_ATTACH_BYTES) {
+            try { await res.body?.cancel(); } catch (e) {}
+            return { tooBig: true, size: total };
+        }
+        // Baca byte pertama: halaman error diawali '<' (HTML/XML),
+        // video mp4 tidak. Body dibatalkan setelah chunk pertama.
+        try {
+            const reader = res.body?.getReader();
+            if (reader) {
+                const { value } = await reader.read();
+                try { await reader.cancel(); } catch (e) {}
+                if (value && value.length > 0) {
+                    const head = Buffer.from(value.slice(0, 64)).toString('utf8').trimStart();
+                    if (head.startsWith('<')) {
+                        return { invalid: true, reason: 'body HTML/XML, bukan video' };
+                    }
+                }
+            }
+        } catch (e) {}
         if (res.status === 206 || ctype.startsWith('video/') || ctype === 'application/octet-stream') {
             return { ok: true };
         }
-        // Range GET tanpa content-type / status tak meyakinkan -> attach saja.
+        // Range GET tanpa content-type / status tak meyakinkan -> unknown,
+        // sendVideo coba download lokal dulu sebelum attach URL.
+        return { unknown: true };
     } catch (e) {
-        // Range GET gagal total (network / 403 / 503 / timeout) -> attach saja.
+        // Range GET gagal total (network/timeout) -> unknown, bukan ok.
+        return { unknown: true };
     }
-    return { ok: true };
 }
 
 async function sendVideo({ captionText, videoUrl, sourceUrl, send, cleanup }) {
@@ -207,21 +258,56 @@ async function sendVideo({ captionText, videoUrl, sourceUrl, send, cleanup }) {
             await send({ embeds: [embed], components });
             ok = true;
         } else {
-            // Cek ringan dulu (kedaluwarsa / content-type salah); kalau
-            // lolos, attach URL-nya langsung dan biarkan Discord yang
-            // download — bot tidak bisa download CDN TikTok dari VM ini.
-            const check = await checkVideoUrl(videoUrl);
-            if (check.invalid) {
-                console.error('sendVideo: URL video tidak valid, kirim tombol saja:', check.reason, '|', videoUrl);
+            // Cek ringan dulu; kalau lolos, attach URL-nya langsung dan
+            // biarkan Discord yang download. Kalau URL tidak layak attach
+            // (invalid/unknown/ukuran mungil), JANGAN attach URL itu —
+            // Discord akan men-download halaman errornya (425 byte,
+            // 2026-12-13). Download file aslinya lokal via yt-dlp dari
+            // link sumber, lalu attach file lokalnya.
+            const check = (size !== null && size < MIN_VIDEO_BYTES)
+                ? { invalid: true, reason: `ukuran mungil ${size} byte` }
+                : await checkVideoUrl(videoUrl);
+            if (check.tooBig) {
                 await send({ embeds: [embed], components });
                 ok = true;
-            } else if (check.tooBig) {
-                await send({ embeds: [embed], components });
-                ok = true;
-            } else {
+            } else if (check.ok) {
                 const attachment = new AttachmentBuilder(videoUrl, { name: 'video.mp4' });
                 await send({ embeds: [embed], files: [attachment], components });
                 ok = true;
+            } else {
+                console.error('sendVideo: URL tidak layak attach, download lokal via yt-dlp:', check.reason || 'unknown', '|', sourceUrl);
+                const local = await ytdlpDownloadLocal(sourceUrl);
+                if (local && local.size <= MAX_ATTACH_BYTES) {
+                    // Tombol diarahkan ke link sumber: URL CDN-nya mati.
+                    const srcRow = safeLinkRow('View / Download Link', sourceUrl);
+                    const attachment = new AttachmentBuilder(local.file, { name: 'video.mp4' });
+                    await send({ embeds: [embed], files: [attachment], components: srcRow ? [srcRow] : [] });
+                    ok = true;
+                } else if (local) {
+                    // Di atas batas Discord: upload ke file hosting,
+                    // tombol ke sana (pola yang sama seperti /usemp3 besar).
+                    const hostUrl = await uploadToHost(local.file);
+                    if (hostUrl) {
+                        const hostRow = safeLinkRow('View / Download Link', hostUrl, sourceUrl);
+                        const sizeMB = (local.size / 1048576).toFixed(0);
+                        await send({ embeds: [platformEmbed(sourceUrl, `${captionText}\n📹 ${sizeMB}MB\n⬇️ Download: ${hostUrl}`)], components: hostRow ? [hostRow] : [] });
+                        ok = true;
+                    }
+                }
+                if (local) fs.rmSync(local.tempDir, { recursive: true, force: true });
+                if (!ok && check.unknown) {
+                    // Download lokal gagal + URL tidak terverifikasi:
+                    // attach URL jadi jalan terakhir (perilaku lama).
+                    const attachment = new AttachmentBuilder(videoUrl, { name: 'video.mp4' });
+                    await send({ embeds: [embed], files: [attachment], components });
+                    ok = true;
+                } else if (!ok) {
+                    // URL terbukti mati + download lokal gagal: tombol ke
+                    // link sumber saja, jangan kirim file palsu.
+                    const srcRow = safeLinkRow('View / Download Link', sourceUrl);
+                    await send({ embeds: [embed], components: srcRow ? [srcRow] : [] });
+                    ok = true;
+                }
             }
         }
     } catch (err) {
@@ -948,6 +1034,44 @@ async function ytdlpGetVideoMerged(url, height, maxBytes = MAX_ATTACH_BYTES) {
     const size = fs.statSync(outPath).size;
     if (size > maxBytes) { fs.rmSync(tmpDir, { recursive: true, force: true }); return { tooBig: true, size }; }
     return { file: outPath, tempDir: tmpDir, size };
+}
+
+// Download video resolusi asli ke file lokal via yt-dlp. Dipakai
+// sendVideo kalau URL CDN tidak layak di-attach ke Discord (403 /
+// halaman error — kasus 425 byte 2026-12-13): yt-dlp bisa download
+// file aslinya karena dia bawa header/cookie hasil ekstraksi, fetch
+// polos (bot/Discord) tidak. Hasil diverifikasi ukuran + byte pertama
+// supaya file error tidak pernah terkirim. Return { file, tempDir,
+// size } atau null kalau gagal / hasil tidak masuk akal.
+async function ytdlpDownloadLocal(url) {
+    const tmpDir = path.join(__dirname, `temp_video_${Date.now()}`);
+    try {
+        fs.mkdirSync(tmpDir, { recursive: true });
+        const outPath = path.join(tmpDir, 'video.mp4');
+        const fmt = 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b';
+        const maxMB = Math.floor(HOST_MAX_BYTES / 1048576);
+        const okDl = await new Promise((resolve) => {
+            execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings', ...jsRuntimeArgs, '-f', fmt, '--merge-output-format', 'mp4', '--max-filesize', `${maxMB}M`, '-o', outPath, url], { timeout: 300000 }, (err) => {
+                resolve(!err && fs.existsSync(outPath));
+            });
+        });
+        if (!okDl) { fs.rmSync(tmpDir, { recursive: true, force: true }); return null; }
+        const size = fs.statSync(outPath).size;
+        if (size < MIN_VIDEO_BYTES) { fs.rmSync(tmpDir, { recursive: true, force: true }); return null; }
+        const fd = fs.openSync(outPath, 'r');
+        const head = Buffer.alloc(64);
+        fs.readSync(fd, head, 0, 64, 0);
+        fs.closeSync(fd);
+        if (head.toString('utf8').trimStart().startsWith('<')) {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+            return null;
+        }
+        return { file: outPath, tempDir: tmpDir, size };
+    } catch (e) {
+        console.error('ytdlpDownloadLocal error:', e.message);
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (err) {}
+        return null;
+    }
 }
 
 // Batas file hosting (Gofile gratis ~10GB, tapi download+upload video
