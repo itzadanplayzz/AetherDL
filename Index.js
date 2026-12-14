@@ -691,10 +691,6 @@ const commands = [
             option.setName('link')
                 .setDescription('Masukkan link media')
                 .setRequired(true))
-        .addUserOption(option =>
-            option.setName('tag')
-                .setDescription('Tag user di hasil download (opsional)')
-                .setRequired(false))
         .addStringOption(option =>
             option.setName('resolusi')
                 .setDescription('Pilih resolusi video (kosongkan = otomatis)')
@@ -717,10 +713,6 @@ const commands = [
             option.setName('link')
                 .setDescription('Masukkan link media')
                 .setRequired(true))
-        .addUserOption(option =>
-            option.setName('tag')
-                .setDescription('Tag user di hasil download (opsional)')
-                .setRequired(false))
         .addStringOption(option =>
             option.setName('resolusi')
                 .setDescription('Pilih resolusi video (kosongkan = otomatis)')
@@ -742,11 +734,7 @@ const commands = [
         .addStringOption(option => 
             option.setName('link')
                 .setDescription('Masukkan link media')
-                .setRequired(true))
-        .addUserOption(option =>
-            option.setName('tag')
-                .setDescription('Tag user di hasil download (opsional)')
-                .setRequired(false)),
+                .setRequired(true)),
 
     new SlashCommandBuilder()
         .setName('picture')
@@ -754,11 +742,7 @@ const commands = [
         .addStringOption(option =>
             option.setName('link')
                 .setDescription('Masukkan link media')
-                .setRequired(true))
-        .addUserOption(option =>
-            option.setName('tag')
-                .setDescription('Tag user di hasil download (opsional)')
-                .setRequired(false)),
+                .setRequired(true)),
 
     new SlashCommandBuilder()
         .setName('help')
@@ -1280,6 +1264,10 @@ async function handleMediaMessage(message) {
     // hapus LANGSUNG begitu link terbaca, lalu coba lagi di akhir proses
     // kalau masih ada (mis. hapus pertama gagal / bot sempat error).
     let deleted = await tryDeleteMessage(message, 'awal');
+    const tagIds = [...message.mentions.users.keys()].filter((id) => id !== client.user.id);
+    const sendTagged = (msg) => message.channel.send(tagIds.length && typeof msg === 'object'
+        ? { ...msg, content: [tagIds.map((id) => `<@${id}>`).join(' '), msg.content].filter(Boolean).join('\n'), allowedMentions: { users: tagIds } }
+        : msg);
     let anySent = false;
     for (let i = 0; i < targetUrls.length; i++) {
     const targetUrl = targetUrls[i];
@@ -1307,33 +1295,33 @@ async function handleMediaMessage(message) {
                     try {
                         const renderData = await renderSingleTikTokSlide(result.urls[0], result.audioUrl, `${message.id}-${i}`);
                         const attachment = new AttachmentBuilder(renderData.outputPath, { name: 'slide_video.mp4' });
-                        await message.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: [attachment] });
+                        await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: [attachment] });
                         stopTyping();
                         fs.rmSync(renderData.tempDir, { recursive: true, force: true });
                         sent = true;
                     } catch (renderErr) {
                         stopTyping();
-                        await message.channel.send({ content: `❌ Failed to render photos into a video.\n${captionText}` });
+                        await sendTagged({ content: `❌ Failed to render photos into a video.\n${captionText}` });
                     }
                 } else if (result.urls.length > 1) {
                     const attachments = result.urls.slice(0, 10).map((url, i) =>
                         new AttachmentBuilder(url, { name: `foto_${i + 1}.jpg` })
                     );
-                    await message.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                    await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
                     stopTyping();
                     sent = true;
                 } else {
                     // Postingan foto tapi TikWM tidak mengembalikan gambarnya
                     // — jangan kirim file palsu, beri tahu user saja.
                     stopTyping();
-                    await message.channel.send({ content: `❌ Couldn't retrieve the photos from this post. Please try again later.\n${captionText}` });
+                    await sendTagged({ content: `❌ Couldn't retrieve the photos from this post. Please try again later.\n${captionText}` });
                 }
             } else {
                 sent = await sendOriginalVideo({
                     captionText,
                     sourceUrl: targetUrl,
                     fallbackUrl: result.url,
-                    send: (msg) => message.channel.send(msg),
+                    send: (msg) => sendTagged(msg),
                     cleanup: stopTyping,
                 });
             }
@@ -1346,7 +1334,7 @@ async function handleMediaMessage(message) {
                     captionText,
                     sourceUrl: targetUrl,
                     fallbackUrl: fb.url,
-                    send: (msg) => message.channel.send(msg),
+                    send: (msg) => sendTagged(msg),
                     cleanup: stopTyping,
                     strict: true,
                 });
@@ -1363,10 +1351,10 @@ async function handleMediaMessage(message) {
                     queueTikwmLink({ url: targetUrl, channelId: message.channel.id, userId: message.author.id, kind: 'auto' });
                     const justAnnounced = await announceTikwmLimit(message.channel);
                     if (!justAnnounced) {
-                        await message.channel.send({ content: `⏳ Your link has been queued and will be processed automatically once TikTok is back.\n${captionText}` });
+                        await sendTagged({ content: `⏳ Your link has been queued and will be processed automatically once TikTok is back.\n${captionText}` });
                     }
                 } else {
-                    await message.channel.send({ content: `❌ Failed to process media. Server unavailable or invalid link.\n${captionText}` });
+                    await sendTagged({ content: `❌ Failed to process media. Server unavailable or invalid link.\n${captionText}` });
                 }
             }
         }
@@ -1382,7 +1370,7 @@ async function handleMediaMessage(message) {
                 captionText,
                 sourceUrl: targetUrl,
                 fallbackUrl: result.url,
-                send: (msg) => message.channel.send(msg),
+                send: (msg) => sendTagged(msg),
                 cleanup: stopTyping,
             });
         } else {
@@ -1392,14 +1380,14 @@ async function handleMediaMessage(message) {
                 const attachments = imgs.files.map((f, i) =>
                     new AttachmentBuilder(f, { name: `foto_${i + 1}.jpg` })
                 );
-                await message.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
                 stopTyping();
                 fs.rmSync(imgs.tempDir, { recursive: true, force: true });
                 sent = true;
             } else {
                 stopTyping();
                 await cleanupOldErrorMessages(message.channel, targetUrl);
-                await message.channel.send({ content: `❌ Failed to process media. Server unavailable or invalid link.\n${captionText}` });
+                await sendTagged({ content: `❌ Failed to process media. Server unavailable or invalid link.\n${captionText}` });
             }
         }
     }
@@ -1521,11 +1509,12 @@ client.on('interactionCreate', async (interaction) => {
         return interaction.reply({ embeds: [helpEmbed], flags: MessageFlags.Ephemeral });
     }
 
-    const targetUrl = interaction.options.getString('link');
+    const rawLink = interaction.options.getString('link') || '';
+    const tagIds = [...new Set([...rawLink.matchAll(/<@!?(\d+)>/g)].map((m) => m[1]))];
+    const targetUrl = (rawLink.match(/(https?:\/\/[^\s<>]+)/) || [])[1] || rawLink.trim();
     const captionText = `<${targetUrl}>`;
-    const tagUser = interaction.options.getUser('tag');
-    const sendTagged = (msg) => interaction.channel.send(tagUser
-        ? { ...msg, content: `<@${tagUser.id}>`, allowedMentions: { users: [tagUser.id] } }
+    const sendTagged = (msg) => interaction.channel.send(tagIds.length
+        ? { ...msg, content: tagIds.map((id) => `<@${id}>`).join(' '), allowedMentions: { users: tagIds } }
         : msg);
 
     // Hilangkan batasan TikTok only agar user bisa naruh link IG, YT, X
