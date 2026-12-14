@@ -689,10 +689,14 @@ const commands = [
                 .setDescription('Pilih resolusi video (kosongkan = otomatis)')
                 .setRequired(false)
                 .addChoices(
+                    { name: '144p', value: '144' },
+                    { name: '240p', value: '240' },
                     { name: '360p', value: '360' },
                     { name: '480p', value: '480' },
                     { name: '720p', value: '720' },
                     { name: '1080p', value: '1080' },
+                    { name: '1440p', value: '1440' },
+                    { name: '2160p (4K)', value: '2160' },
                 )),
 
     new SlashCommandBuilder()
@@ -707,10 +711,14 @@ const commands = [
                 .setDescription('Pilih resolusi video (kosongkan = otomatis)')
                 .setRequired(false)
                 .addChoices(
+                    { name: '144p', value: '144' },
+                    { name: '240p', value: '240' },
                     { name: '360p', value: '360' },
                     { name: '480p', value: '480' },
                     { name: '720p', value: '720' },
                     { name: '1080p', value: '1080' },
+                    { name: '1440p', value: '1440' },
+                    { name: '2160p (4K)', value: '2160' },
                 )),
     
     new SlashCommandBuilder()
@@ -1474,7 +1482,7 @@ client.on('interactionCreate', async (interaction) => {
                 },
                 {
                     name: 'Resolusi',
-                    value: '`/use` dan `/usemp4` punya opsi `resolusi` (360p / 480p / 720p / 1080p). Kosongkan = otomatis (resolusi asli).',
+                    value: '`/use` dan `/usemp4` punya opsi `resolusi` (144p / 240p / 360p / 480p / 720p / 1080p / 1440p / 2160p). Kosongkan = otomatis (resolusi asli).',
                 },
                 {
                     name: 'Aturan file',
