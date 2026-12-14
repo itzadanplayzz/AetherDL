@@ -318,6 +318,46 @@ async function sendVideo({ captionText, videoUrl, sourceUrl, send, cleanup }) {
     return ok;
 }
 
+// Jalur utama video (aturan user 2026-12-14: WAJIB resolusi asli,
+// semua platform). Download format terbaik via yt-dlp ke file lokal,
+// attach kalau <=25MB, upload ke file hosting kalau di atasnya.
+// URL CDN (TikWM / --get-url) cuma jadi fallback kalau download lokal
+// gagal — URL itu sering resolusi lebih rendah (TikTok 540p, YT 360p).
+// Return true kalau terkirim.
+async function sendOriginalVideo({ captionText, sourceUrl, send, cleanup, fallbackUrl }) {
+    const embed = platformEmbed(sourceUrl, captionText);
+    const local = await ytdlpDownloadLocal(sourceUrl);
+    if (local) {
+        try {
+            if (local.size <= MAX_ATTACH_BYTES) {
+                const row = safeLinkRow('View / Download Link', sourceUrl);
+                const attachment = new AttachmentBuilder(local.file, { name: 'video.mp4' });
+                await send({ embeds: [embed], files: [attachment], components: row ? [row] : [] });
+                fs.rmSync(local.tempDir, { recursive: true, force: true });
+                if (cleanup) { try { await cleanup(); } catch (e) {} }
+                return true;
+            }
+            const hostUrl = await uploadToHost(local.file);
+            if (hostUrl) {
+                const row = safeLinkRow('View / Download Link', hostUrl, sourceUrl);
+                const sizeMB = (local.size / 1048576).toFixed(0);
+                await send({ embeds: [platformEmbed(sourceUrl, `${captionText}\n📹 ${sizeMB}MB\n⬇️ Download: ${hostUrl}`)], components: row ? [row] : [] });
+                fs.rmSync(local.tempDir, { recursive: true, force: true });
+                if (cleanup) { try { await cleanup(); } catch (e) {} }
+                return true;
+            }
+        } catch (err) {
+            console.error('sendOriginalVideo gagal kirim file lokal:', err.message);
+        }
+        fs.rmSync(local.tempDir, { recursive: true, force: true });
+    }
+    if (fallbackUrl) {
+        return sendVideo({ captionText, videoUrl: fallbackUrl, sourceUrl, send, cleanup });
+    }
+    if (cleanup) { try { await cleanup(); } catch (e) {} }
+    return false;
+}
+
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
@@ -492,10 +532,10 @@ async function processTikwmQueue() {
             const fb = await getMultiMedia(item.url, false);
             if (fb.success) {
                 try {
-                    await sendVideo({
+                    await sendOriginalVideo({
                         captionText: `${mention}${item.url}`,
-                        videoUrl: fb.url,
                         sourceUrl: item.url,
+                        fallbackUrl: fb.url,
                         send: (msg) => channel.send(msg),
                         cleanup: () => {},
                     });
@@ -515,10 +555,10 @@ async function processTikwmQueue() {
                     await channel.send({ content: `${mention}Here's your queued TikTok:`, embeds: [platformEmbed(item.url, item.url)], files: attachments });
                 }
             } else {
-                await sendVideo({
+                await sendOriginalVideo({
                     captionText: `${mention}${item.url}`,
-                    videoUrl: result.url,
                     sourceUrl: item.url,
+                    fallbackUrl: result.url,
                     send: (msg) => channel.send(msg),
                     cleanup: () => {},
                 });
@@ -1004,12 +1044,12 @@ async function ytdlpGetImages(url) {
 // Kembalikan { file, tempDir, size } kalau hasil <= maxBytes,
 // { tooBig: true, size } kalau di atas batas, atau null kalau gagal.
 async function ytdlpGetVideoMerged(url, height, maxBytes = MAX_ATTACH_BYTES) {
-    const fmt = `bv*[height<=${height}][ext=mp4]+ba[ext=m4a]/bv*[height<=${height}]+ba/b[height<=${height}][ext=mp4]/b[height<=${height}]`;
+    const fmt = `bv*[height<=${height}]+ba/b[height<=${height}]`;
     const maxMB = Math.floor(maxBytes / 1048576);
     // 1) Cek ukuran dulu via -j (tanpa download) — jangan download video
     // panjang yang hasilnya pasti di atas batas.
     const estSize = await new Promise((resolve) => {
-        execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings', ...jsRuntimeArgs, '-f', fmt, '-j', '--skip-download', url], { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }, (err, stdout) => {
+        execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings', ...jsRuntimeArgs, '-f', fmt, '-S', 'res,fps,ext:mp4:m4a', '-j', '--skip-download', url], { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }, (err, stdout) => {
             if (err) return resolve(null);
             try {
                 const d = JSON.parse(stdout);
@@ -1026,7 +1066,7 @@ async function ytdlpGetVideoMerged(url, height, maxBytes = MAX_ATTACH_BYTES) {
     fs.mkdirSync(tmpDir, { recursive: true });
     const outPath = path.join(tmpDir, 'video.mp4');
     const ok = await new Promise((resolve) => {
-        execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings', ...jsRuntimeArgs, '-f', fmt, '--merge-output-format', 'mp4', '--max-filesize', `${maxMB}M`, '-o', outPath, url], { timeout: maxBytes > MAX_ATTACH_BYTES ? 600000 : 300000 }, (err) => {
+        execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings', ...jsRuntimeArgs, '-f', fmt, '-S', 'res,fps,ext:mp4:m4a', '--merge-output-format', 'mp4', '--max-filesize', `${maxMB}M`, '-o', outPath, url], { timeout: maxBytes > MAX_ATTACH_BYTES ? 600000 : 300000 }, (err) => {
             resolve(!err && fs.existsSync(outPath));
         });
     });
@@ -1036,7 +1076,13 @@ async function ytdlpGetVideoMerged(url, height, maxBytes = MAX_ATTACH_BYTES) {
     return { file: outPath, tempDir: tmpDir, size };
 }
 
-// Download video resolusi asli ke file lokal via yt-dlp. Dipakai
+// Download video resolusi asli ke file lokal via yt-dlp. Aturan user
+// (2026-12-14): hasil video WAJIB resolusi asli di semua platform.
+// URL CDN dari TikWM / --get-url sering cuma 540p (TikTok) atau format
+// gabungan 360p (YouTube format 18), jadi jalur utama sekarang download
+// lokal format TERBAIK yang tersedia: bv*+ba/b dengan sort res,fps
+// (resolusi tertinggi dulu, mp4/m4a cuma tie-breaker — format lama
+// bv*[ext=mp4] bisa mengunci ke resolusi lebih rendah). Juga dipakai
 // sendVideo kalau URL CDN tidak layak di-attach ke Discord (403 /
 // halaman error — kasus 425 byte 2026-12-13): yt-dlp bisa download
 // file aslinya karena dia bawa header/cookie hasil ekstraksi, fetch
@@ -1048,10 +1094,10 @@ async function ytdlpDownloadLocal(url) {
     try {
         fs.mkdirSync(tmpDir, { recursive: true });
         const outPath = path.join(tmpDir, 'video.mp4');
-        const fmt = 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b';
+        const fmt = 'bv*+ba/b';
         const maxMB = Math.floor(HOST_MAX_BYTES / 1048576);
         const okDl = await new Promise((resolve) => {
-            execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings', ...jsRuntimeArgs, '-f', fmt, '--merge-output-format', 'mp4', '--max-filesize', `${maxMB}M`, '-o', outPath, url], { timeout: 300000 }, (err) => {
+            execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings', ...jsRuntimeArgs, '-f', fmt, '-S', 'res,fps,ext:mp4:m4a', '--merge-output-format', 'mp4', '--max-filesize', `${maxMB}M`, '-o', outPath, url], { timeout: 600000 }, (err) => {
                 resolve(!err && fs.existsSync(outPath));
             });
         });
@@ -1252,10 +1298,10 @@ async function handleMediaMessage(message) {
                     await message.channel.send({ content: `❌ Couldn't retrieve the photos from this post. Please try again later.\n${captionText}` });
                 }
             } else {
-                sent = await sendVideo({
+                sent = await sendOriginalVideo({
                     captionText,
-                    videoUrl: result.url,
                     sourceUrl: targetUrl,
+                    fallbackUrl: result.url,
                     send: (msg) => message.channel.send(msg),
                     cleanup: stopTyping,
                 });
@@ -1265,10 +1311,10 @@ async function handleMediaMessage(message) {
             console.log('TikWM gagal, fallback ke yt-dlp untuk:', targetUrl);
             const fb = await getMultiMedia(targetUrl, false);
             if (fb.success) {
-                sent = await sendVideo({
+                sent = await sendOriginalVideo({
                     captionText,
-                    videoUrl: fb.url,
                     sourceUrl: targetUrl,
+                    fallbackUrl: fb.url,
                     send: (msg) => message.channel.send(msg),
                     cleanup: stopTyping,
                 });
@@ -1300,10 +1346,10 @@ async function handleMediaMessage(message) {
     else {
         const result = await getMultiMedia(targetUrl, false);
         if (result.success) {
-            sent = await sendVideo({
+            sent = await sendOriginalVideo({
                 captionText,
-                videoUrl: result.url,
                 sourceUrl: targetUrl,
+                fallbackUrl: result.url,
                 send: (msg) => message.channel.send(msg),
                 cleanup: stopTyping,
             });
@@ -1587,10 +1633,10 @@ client.on('interactionCreate', async (interaction) => {
                         await interaction.editReply({ content: '❌ Could not retrieve the photos from this post. Please try again later.' });
                     }
                 } else {
-                    await sendVideo({
+                    await sendOriginalVideo({
                         captionText,
-                        videoUrl: result.url,
                         sourceUrl: targetUrl,
+                        fallbackUrl: result.url,
                         send: (msg) => interaction.channel.send(msg),
                         cleanup: () => interaction.deleteReply(),
                     });
@@ -1600,10 +1646,10 @@ client.on('interactionCreate', async (interaction) => {
                 console.log('TikWM gagal, fallback ke yt-dlp untuk:', targetUrl);
                 const fb = await getMultiMedia(targetUrl, false);
                 if (fb.success) {
-                    await sendVideo({
+                    await sendOriginalVideo({
                         captionText,
-                        videoUrl: fb.url,
                         sourceUrl: targetUrl,
+                        fallbackUrl: fb.url,
                         send: (msg) => interaction.channel.send(msg),
                         cleanup: () => interaction.deleteReply(),
                     });
@@ -1665,10 +1711,10 @@ client.on('interactionCreate', async (interaction) => {
             }
             const result = await getMultiMedia(targetUrl, false);
             if (result.success) {
-                await sendVideo({
+                await sendOriginalVideo({
                     captionText,
-                    videoUrl: result.url,
                     sourceUrl: targetUrl,
+                    fallbackUrl: result.url,
                     send: (msg) => interaction.channel.send(msg),
                     cleanup: () => interaction.deleteReply(),
                 });
