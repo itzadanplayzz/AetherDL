@@ -12,3 +12,4 @@ peer.txt
 bin/
 keepalive.log
 bot.log.old
+peer.txt

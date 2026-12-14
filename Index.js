@@ -150,14 +150,17 @@ function platformEmbed(targetUrl, description) {
 // - Range GET gagal total (network) -> { unknown }: sendVideo coba
 //   download lokal via yt-dlp dulu, attach URL cuma jadi jalan terakhir.
 // (2026-11-30: validasi download-penuh sempat menolak video bagus karena
-// VM dapat 403 dari CDN TikTok — user tes link malah tidak dapat hasil.
+// VM dapat 403 dari CDN TikTok — user tes link malah tidak dapat hasil.)
+// - TAPI (2026-12-05): URL yt-dlp fallback TikTok yang 403 dari VM ternyata
+//   403 juga dari Discord -> ke-attach file error 425 byte. Untuk jalur
+//   fallback (strict=true), HEAD tidak-ok = invalid, kirim tombol saja.
 // 2026-12-07: fix 504 byte dari Adan, bridge #281 — HEAD dari VM sering
 // 503 padahal video bagus (HEAD 503 tapi GET 200 video/mp4 21 MB).
 // 2026-12-13: 425 byte keulang lewat fallback yt-dlp saat TikWM limit —
 // URL CDN hasil --get-url tidak bisa di-fetch Discord (403), tapi yt-dlp
 // sendiri bisa download file aslinya, jadi sendVideo sekarang download
 // lokal kalau URL tidak layak attach.)
-async function checkVideoUrl(videoUrl) {
+async function checkVideoUrl(videoUrl, strict = false) {
     try {
         const u = new URL(videoUrl);
         const exp = u.searchParams.get('expire');
@@ -181,6 +184,10 @@ async function checkVideoUrl(videoUrl) {
             if (len && parseInt(len, 10) > MAX_ATTACH_BYTES) return { tooBig: true, size: parseInt(len, 10) };
             if (len && parseInt(len, 10) < MIN_VIDEO_BYTES) return { invalid: true, reason: `ukuran mungil ${len} byte (HEAD)` };
             return { ok: true };
+        } else if (strict) {
+            // Jalur fallback: URL yang ditolak server (mis. 403) terbukti
+            // ditolak juga oleh Discord -> jangan attach file error.
+            return { invalid: true, reason: `HTTP ${res.status}` };
         }
         // HEAD tidak ok (mis. 403/503 dari VM) -> bukan bukti URL mati;
         // lanjut ke Range GET di bawah sebelum memutuskan attach.
@@ -246,7 +253,7 @@ async function checkVideoUrl(videoUrl) {
     }
 }
 
-async function sendVideo({ captionText, videoUrl, sourceUrl, send, cleanup }) {
+async function sendVideo({ captionText, videoUrl, sourceUrl, send, cleanup, strict = false }) {
     const size = await getRemoteSize(videoUrl);
     const short = await shortenUrl(videoUrl);
     const row = safeLinkRow('View / Download Link', short, sourceUrl);
@@ -266,7 +273,7 @@ async function sendVideo({ captionText, videoUrl, sourceUrl, send, cleanup }) {
             // link sumber, lalu attach file lokalnya.
             const check = (size !== null && size < MIN_VIDEO_BYTES)
                 ? { invalid: true, reason: `ukuran mungil ${size} byte` }
-                : await checkVideoUrl(videoUrl);
+                : await checkVideoUrl(videoUrl, strict);
             if (check.tooBig) {
                 await send({ embeds: [embed], components });
                 ok = true;
@@ -684,6 +691,10 @@ const commands = [
             option.setName('link')
                 .setDescription('Masukkan link media')
                 .setRequired(true))
+        .addUserOption(option =>
+            option.setName('tag')
+                .setDescription('Tag user di hasil download (opsional)')
+                .setRequired(false))
         .addStringOption(option =>
             option.setName('resolusi')
                 .setDescription('Pilih resolusi video (kosongkan = otomatis)')
@@ -706,6 +717,10 @@ const commands = [
             option.setName('link')
                 .setDescription('Masukkan link media')
                 .setRequired(true))
+        .addUserOption(option =>
+            option.setName('tag')
+                .setDescription('Tag user di hasil download (opsional)')
+                .setRequired(false))
         .addStringOption(option =>
             option.setName('resolusi')
                 .setDescription('Pilih resolusi video (kosongkan = otomatis)')
@@ -727,7 +742,11 @@ const commands = [
         .addStringOption(option => 
             option.setName('link')
                 .setDescription('Masukkan link media')
-                .setRequired(true)),
+                .setRequired(true))
+        .addUserOption(option =>
+            option.setName('tag')
+                .setDescription('Tag user di hasil download (opsional)')
+                .setRequired(false)),
 
     new SlashCommandBuilder()
         .setName('picture')
@@ -735,7 +754,11 @@ const commands = [
         .addStringOption(option =>
             option.setName('link')
                 .setDescription('Masukkan link media')
-                .setRequired(true)),
+                .setRequired(true))
+        .addUserOption(option =>
+            option.setName('tag')
+                .setDescription('Tag user di hasil download (opsional)')
+                .setRequired(false)),
 
     new SlashCommandBuilder()
         .setName('help')
@@ -1325,6 +1348,7 @@ async function handleMediaMessage(message) {
                     fallbackUrl: fb.url,
                     send: (msg) => message.channel.send(msg),
                     cleanup: stopTyping,
+                    strict: true,
                 });
             } else {
                 stopTyping();
@@ -1499,6 +1523,10 @@ client.on('interactionCreate', async (interaction) => {
 
     const targetUrl = interaction.options.getString('link');
     const captionText = `<${targetUrl}>`;
+    const tagUser = interaction.options.getUser('tag');
+    const sendTagged = (msg) => interaction.channel.send(tagUser
+        ? { ...msg, content: `<@${tagUser.id}>`, allowedMentions: { users: [tagUser.id] } }
+        : msg);
 
     // Hilangkan batasan TikTok only agar user bisa naruh link IG, YT, X
     const isSupported = supportedDomains.some(domain => targetUrl.includes(domain));
@@ -1534,16 +1562,16 @@ client.on('interactionCreate', async (interaction) => {
                 if (result.file) {
                     // Audio dari yt-dlp: file mp3 lokal, hapus folder temp sesudah kirim
                     const attachment = new AttachmentBuilder(result.file, { name: 'audio.mp3' });
-                    await interaction.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: [attachment], components: row ? [row] : [] });
+                    await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: [attachment], components: row ? [row] : [] });
                     await interaction.deleteReply();
                     if (result.tempDir) fs.rmSync(result.tempDir, { recursive: true, force: true });
                 } else {
                     const attachment = new AttachmentBuilder(result.url, { name: `${isTikTok ? (result.title || 'audio') : 'audio'}.mp3` });
-                    await interaction.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: [attachment], components: row ? [row] : [] });
+                    await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: [attachment], components: row ? [row] : [] });
                     await interaction.deleteReply();
                 }
             } catch (err) {
-                await interaction.channel.send({ embeds: [platformEmbed(targetUrl, captionText)] });
+                await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)] });
                 await interaction.deleteReply();
                 if (result.tempDir) fs.rmSync(result.tempDir, { recursive: true, force: true });
             }
@@ -1571,7 +1599,7 @@ client.on('interactionCreate', async (interaction) => {
                         const attachments = result.urls.slice(0, 10).map((url, i) =>
                             new AttachmentBuilder(url, { name: `foto_${i + 1}.jpg` })
                         );
-                        await interaction.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                        await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
                         await interaction.deleteReply();
                     } else {
                         await interaction.editReply({ content: '❌ Could not retrieve the photos from this post. Please try again later.' });
@@ -1585,7 +1613,7 @@ client.on('interactionCreate', async (interaction) => {
                 const fb = await ytdlpGetImages(targetUrl);
                 if (fb.success) {
                     const attachments = fb.files.map((file, i) => new AttachmentBuilder(file, { name: `foto_${i + 1}.jpg` }));
-                    await interaction.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                    await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
                     await interaction.deleteReply();
                     fs.rmSync(fb.tempDir, { recursive: true, force: true });
                 } else if (result.limited) {
@@ -1600,7 +1628,7 @@ client.on('interactionCreate', async (interaction) => {
             const result = await ytdlpGetImages(targetUrl);
             if (result.success) {
                 const attachments = result.files.map((file, i) => new AttachmentBuilder(file, { name: `foto_${i + 1}.jpg` }));
-                await interaction.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
                 await interaction.deleteReply();
                 fs.rmSync(result.tempDir, { recursive: true, force: true });
             } else {
@@ -1624,7 +1652,7 @@ client.on('interactionCreate', async (interaction) => {
                             const renderData = await renderSingleTikTokSlide(result.urls[0], result.audioUrl, interaction.id);
                             const attachment = new AttachmentBuilder(renderData.outputPath, { name: 'slide_video.mp4' });
 
-                            await interaction.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: [attachment] });
+                            await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: [attachment] });
                             await interaction.deleteReply(); 
                             fs.rmSync(renderData.tempDir, { recursive: true, force: true });
                         } catch (renderErr) {
@@ -1634,7 +1662,7 @@ client.on('interactionCreate', async (interaction) => {
                         const attachments = result.urls.slice(0, 10).map((url, i) => 
                             new AttachmentBuilder(url, { name: `foto_${i + 1}.jpg` })
                         );
-                        await interaction.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                        await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
                         await interaction.deleteReply();
                     } else {
                         // Postingan foto tapi TikWM tidak mengembalikan gambarnya.
@@ -1645,7 +1673,7 @@ client.on('interactionCreate', async (interaction) => {
                         captionText,
                         sourceUrl: targetUrl,
                         fallbackUrl: result.url,
-                        send: (msg) => interaction.channel.send(msg),
+                        send: (msg) => sendTagged(msg),
                         cleanup: () => interaction.deleteReply(),
                     });
                 }
@@ -1658,8 +1686,9 @@ client.on('interactionCreate', async (interaction) => {
                         captionText,
                         sourceUrl: targetUrl,
                         fallbackUrl: fb.url,
-                        send: (msg) => interaction.channel.send(msg),
+                        send: (msg) => sendTagged(msg),
                         cleanup: () => interaction.deleteReply(),
+                        strict: true,
                     });
                 } else if (result.limited) {
                     queueTikwmLink({ url: targetUrl, channelId: interaction.channel.id, userId: interaction.user.id, kind: commandName });
@@ -1680,7 +1709,7 @@ client.on('interactionCreate', async (interaction) => {
                 if (merged && merged.file) {
                     const row = safeLinkRow('View / Download Link', targetUrl);
                     const attachment = new AttachmentBuilder(merged.file, { name: 'video.mp4' });
-                    await interaction.channel.send({ embeds: [platformEmbed(targetUrl, `${captionText}\n📹 Resolusi ${resolusi}p`)], files: [attachment], components: row ? [row] : [] });
+                    await sendTagged({ embeds: [platformEmbed(targetUrl, `${captionText}\n📹 Resolusi ${resolusi}p`)], files: [attachment], components: row ? [row] : [] });
                     await interaction.deleteReply();
                     fs.rmSync(merged.tempDir, { recursive: true, force: true });
                 } else {
@@ -1697,7 +1726,7 @@ client.on('interactionCreate', async (interaction) => {
                     if (hostUrl) {
                         const row = safeLinkRow('View / Download Link', hostUrl, targetUrl);
                         const sizeMB = (hosted.size / 1048576).toFixed(0);
-                        await interaction.channel.send({ embeds: [platformEmbed(targetUrl, `${captionText}\n📹 Resolusi ${resolusi}p • ${sizeMB}MB\n⬇️ Download HD: ${hostUrl}`)], components: row ? [row] : [] });
+                        await sendTagged({ embeds: [platformEmbed(targetUrl, `${captionText}\n📹 Resolusi ${resolusi}p • ${sizeMB}MB\n⬇️ Download HD: ${hostUrl}`)], components: row ? [row] : [] });
                         try { await interaction.deleteReply(); } catch (e) {}
                     } else {
                         // Upload gagal / hasil di atas batas host — fallback ke link biasa.
@@ -1707,7 +1736,7 @@ client.on('interactionCreate', async (interaction) => {
                                 captionText,
                                 videoUrl: result.url,
                                 sourceUrl: targetUrl,
-                                send: (msg) => interaction.channel.send(msg),
+                                send: (msg) => sendTagged(msg),
                                 cleanup: () => interaction.deleteReply(),
                             });
                         } else {
@@ -1723,7 +1752,7 @@ client.on('interactionCreate', async (interaction) => {
                     captionText,
                     sourceUrl: targetUrl,
                     fallbackUrl: result.url,
-                    send: (msg) => interaction.channel.send(msg),
+                    send: (msg) => sendTagged(msg),
                     cleanup: () => interaction.deleteReply(),
                 });
             } else {
@@ -1733,7 +1762,7 @@ client.on('interactionCreate', async (interaction) => {
                     const attachments = imgs.files.map((f, i) =>
                         new AttachmentBuilder(f, { name: `foto_${i + 1}.jpg` })
                     );
-                    await interaction.channel.send({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                    await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
                     await interaction.deleteReply();
                     fs.rmSync(imgs.tempDir, { recursive: true, force: true });
                 } else {
