@@ -260,10 +260,12 @@ async function sendVideo({ captionText, videoUrl, sourceUrl, send, cleanup, stri
     const components = row ? [row] : [];
     const embed = platformEmbed(sourceUrl, captionText);
     let ok = false;
+    let degraded = false;
+    let sentMsg = null;
     try {
         if (size !== null && size > MAX_ATTACH_BYTES) {
-            await send({ embeds: [embed], components });
-            ok = true;
+            sentMsg = await send({ embeds: [embed], components });
+            ok = true; degraded = true;
         } else {
             // Cek ringan dulu; kalau lolos, attach URL-nya langsung dan
             // biarkan Discord yang download. Kalau URL tidak layak attach
@@ -275,8 +277,8 @@ async function sendVideo({ captionText, videoUrl, sourceUrl, send, cleanup, stri
                 ? { invalid: true, reason: `ukuran mungil ${size} byte` }
                 : await checkVideoUrl(videoUrl, strict);
             if (check.tooBig) {
-                await send({ embeds: [embed], components });
-                ok = true;
+                sentMsg = await send({ embeds: [embed], components });
+                ok = true; degraded = true;
             } else if (check.ok) {
                 const attachment = new AttachmentBuilder(videoUrl, { name: 'video.mp4' });
                 await send({ embeds: [embed], files: [attachment], components });
@@ -312,17 +314,19 @@ async function sendVideo({ captionText, videoUrl, sourceUrl, send, cleanup, stri
                     // URL terbukti mati + download lokal gagal: tombol ke
                     // link sumber saja, jangan kirim file palsu.
                     const srcRow = safeLinkRow('View / Download Link', sourceUrl);
-                    await send({ embeds: [embed], components: srcRow ? [srcRow] : [] });
-                    ok = true;
+                    sentMsg = await send({ embeds: [embed], components: srcRow ? [srcRow] : [] });
+                    ok = true; degraded = true;
                 }
             }
         }
     } catch (err) {
         // Gagal kirim file (mis. ternyata di atas batas) — fallback ke link
-        try { await send({ embeds: [embed], components }); ok = true; } catch (e) {}
+        try { sentMsg = await send({ embeds: [embed], components }); ok = true; degraded = true; } catch (e) {}
     }
     if (cleanup) { try { await cleanup(); } catch (e) {} }
-    return ok;
+    // Hasil degraded (cuma embed+tombol) dikembalikan sebagai objek
+    // supaya pemanggil bisa menghapus pesan itu kalau kirim ulang berhasil.
+    return degraded ? { degraded: true, message: sentMsg } : ok;
 }
 
 
@@ -359,15 +363,14 @@ async function downloadUrlToFile(url) {
 // Return true kalau terkirim.
 async function sendOriginalVideo({ captionText, sourceUrl, send, cleanup, fallbackUrl }) {
     const embed = platformEmbed(sourceUrl, captionText);
-    const local = await ytdlpDownloadLocal(sourceUrl);
-    if (local) {
+    const finish = async () => { if (cleanup) { try { await cleanup(); } catch (e) {} } };
+    // Kirim file lokal: attach kalau <=25MB, upload hosting kalau di atasnya.
+    const trySendFile = async (local) => {
         try {
             if (local.size <= MAX_ATTACH_BYTES) {
                 const row = safeLinkRow('View / Download Link', sourceUrl);
                 const attachment = new AttachmentBuilder(local.file, { name: 'video.mp4' });
                 await send({ embeds: [embed], files: [attachment], components: row ? [row] : [] });
-                fs.rmSync(local.tempDir, { recursive: true, force: true });
-                if (cleanup) { try { await cleanup(); } catch (e) {} }
                 return true;
             }
             const hostUrl = await uploadToHost(local.file);
@@ -375,48 +378,52 @@ async function sendOriginalVideo({ captionText, sourceUrl, send, cleanup, fallba
                 const row = safeLinkRow('View / Download Link', hostUrl, sourceUrl);
                 const sizeMB = (local.size / 1048576).toFixed(0);
                 await send({ embeds: [platformEmbed(sourceUrl, `${captionText}\n📹 ${sizeMB}MB\n⬇️ Download: ${hostUrl}`)], components: row ? [row] : [] });
-                fs.rmSync(local.tempDir, { recursive: true, force: true });
-                if (cleanup) { try { await cleanup(); } catch (e) {} }
                 return true;
             }
         } catch (err) {
-            console.error('sendOriginalVideo gagal kirim file lokal:', err.message);
+            console.error('sendOriginalVideo gagal kirim file:', err.message);
         }
-        fs.rmSync(local.tempDir, { recursive: true, force: true });
-    }
-    if (fallbackUrl) {
-        // yt-dlp gagal sesaat (kasus 2026-12-15: video 485KB cuma jadi
-        // embed+tombol) — jangan langsung menyerah ke tombol. Download
-        // file dari URL fallback (TikWM hdplay) ke lokal, verifikasi,
-        // lalu attach/host sama seperti hasil yt-dlp.
-        const fbFile = await downloadUrlToFile(fallbackUrl);
-        if (fbFile) {
-            try {
-                if (fbFile.size <= MAX_ATTACH_BYTES) {
-                    const row = safeLinkRow('View / Download Link', sourceUrl);
-                    const attachment = new AttachmentBuilder(fbFile.file, { name: 'video.mp4' });
-                    await send({ embeds: [embed], files: [attachment], components: row ? [row] : [] });
-                    fs.rmSync(fbFile.tempDir, { recursive: true, force: true });
-                    if (cleanup) { try { await cleanup(); } catch (e) {} }
-                    return true;
-                }
-                const hostUrl = await uploadToHost(fbFile.file);
-                if (hostUrl) {
-                    const row = safeLinkRow('View / Download Link', hostUrl, sourceUrl);
-                    const sizeMB = (fbFile.size / 1048576).toFixed(0);
-                    await send({ embeds: [platformEmbed(sourceUrl, `${captionText}\n📹 ${sizeMB}MB\n⬇️ Download: ${hostUrl}`)], components: row ? [row] : [] });
-                    fs.rmSync(fbFile.tempDir, { recursive: true, force: true });
-                    if (cleanup) { try { await cleanup(); } catch (e) {} }
-                    return true;
-                }
-            } catch (err) {
-                console.error('sendOriginalVideo gagal kirim file fallback:', err.message);
+        return false;
+    };
+    const attemptFile = async () => {
+        const local = await ytdlpDownloadLocal(sourceUrl);
+        if (local) {
+            const sent = await trySendFile(local);
+            fs.rmSync(local.tempDir, { recursive: true, force: true });
+            if (sent) return true;
+        }
+        if (fallbackUrl) {
+            // yt-dlp gagal sesaat (kasus 2026-12-15: video 485KB cuma
+            // jadi embed+tombol) — ambil file dari URL fallback
+            // (TikWM hdplay) ke lokal, verifikasi, attach/host.
+            const fbFile = await downloadUrlToFile(fallbackUrl);
+            if (fbFile) {
+                const sent = await trySendFile(fbFile);
+                fs.rmSync(fbFile.tempDir, { recursive: true, force: true });
+                if (sent) return true;
             }
-            fs.rmSync(fbFile.tempDir, { recursive: true, force: true });
         }
-        return sendVideo({ captionText, videoUrl: fallbackUrl, sourceUrl, send, cleanup });
+        return false;
+    };
+    if (await attemptFile()) { await finish(); return true; }
+    if (fallbackUrl) {
+        const res = await sendVideo({ captionText, videoUrl: fallbackUrl, sourceUrl, send, cleanup });
+        if (res && res.degraded) {
+            // Aturan user 2026-12-15: hasil error (embed+tombol) jangan
+            // dibiarkan — coba kirim ulang yang benar, lalu hapus pesan
+            // errornya. Kalau kirim ulang tetap gagal, pesan tombol
+            // dipertahankan supaya user tetap punya link-nya.
+            console.error('sendOriginalVideo degraded, kirim ulang:', sourceUrl);
+            await new Promise(r => setTimeout(r, 5000));
+            if (await attemptFile()) {
+                if (res.message) { try { await res.message.delete(); } catch (e) {} }
+                return true;
+            }
+            return true;
+        }
+        return !!res;
     }
-    if (cleanup) { try { await cleanup(); } catch (e) {} }
+    await finish();
     return false;
 }
 
@@ -1788,13 +1795,25 @@ client.on('interactionCreate', async (interaction) => {
                         // Upload gagal / hasil di atas batas host — fallback ke link biasa.
                         const result = await getMultiMedia(targetUrl, false);
                         if (result.success) {
-                            await sendVideo({
+                            const fbRes = await sendVideo({
                                 captionText,
                                 videoUrl: result.url,
                                 sourceUrl: targetUrl,
                                 send: (msg) => sendTagged(msg),
                                 cleanup: () => interaction.deleteReply(),
                             });
+                            if (fbRes && fbRes.degraded) {
+                                // Kirim ulang yang benar, hapus pesan errornya.
+                                await new Promise(r => setTimeout(r, 5000));
+                                const retryRes = await sendOriginalVideo({
+                                    captionText,
+                                    sourceUrl: targetUrl,
+                                    send: (msg) => sendTagged(msg),
+                                    cleanup: () => interaction.deleteReply(),
+                                    fallbackUrl: result.url,
+                                });
+                                if (retryRes && fbRes.message) { try { await fbRes.message.delete(); } catch (e) {} }
+                            }
                         } else {
                             await interaction.editReply({ content: '❌ Failed to process media. Server unavailable or invalid link.' });
                         }
