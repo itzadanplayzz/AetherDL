@@ -264,8 +264,11 @@ async function sendVideo({ captionText, videoUrl, sourceUrl, send, cleanup, stri
     let sentMsg = null;
     try {
         if (size !== null && size > MAX_ATTACH_BYTES) {
+            // Video HD/gede di atas batas attach: tombol itu wajar,
+            // bukan error — jangan ditandai degraded (aturan user
+            // 2026-12-15), tidak dihapus/dikirim ulang.
             sentMsg = await send({ embeds: [embed], components });
-            ok = true; degraded = true;
+            ok = true;
         } else {
             // Cek ringan dulu; kalau lolos, attach URL-nya langsung dan
             // biarkan Discord yang download. Kalau URL tidak layak attach
@@ -278,7 +281,7 @@ async function sendVideo({ captionText, videoUrl, sourceUrl, send, cleanup, stri
                 : await checkVideoUrl(videoUrl, strict);
             if (check.tooBig) {
                 sentMsg = await send({ embeds: [embed], components });
-                ok = true; degraded = true;
+                ok = true;
             } else if (check.ok) {
                 const attachment = new AttachmentBuilder(videoUrl, { name: 'video.mp4' });
                 await send({ embeds: [embed], files: [attachment], components });
