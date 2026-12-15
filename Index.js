@@ -325,6 +325,32 @@ async function sendVideo({ captionText, videoUrl, sourceUrl, send, cleanup, stri
     return ok;
 }
 
+
+// Download URL video (mis. TikWM hdplay) ke file lokal + verifikasi
+// ukuran/byte pertama, supaya halaman error tidak pernah terkirim
+// sebagai video.mp4. Return { file, tempDir, size } atau null.
+async function downloadUrlToFile(url) {
+    const tmpDir = path.join(__dirname, `temp_video_${Date.now()}`);
+    try {
+        const res = await fetch(url, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+            signal: AbortSignal.timeout(120000),
+        });
+        if (!res.ok) return null;
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length < MIN_VIDEO_BYTES || buf.length > HOST_MAX_BYTES) return null;
+        if (buf.subarray(0, 64).toString('utf8').trimStart().startsWith('<')) return null;
+        fs.mkdirSync(tmpDir, { recursive: true });
+        const file = path.join(tmpDir, 'video.mp4');
+        fs.writeFileSync(file, buf);
+        return { file, tempDir: tmpDir, size: buf.length };
+    } catch (e) {
+        console.error('downloadUrlToFile gagal:', e.message);
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (err) {}
+        return null;
+    }
+}
+
 // Jalur utama video (aturan user 2026-12-14: WAJIB resolusi asli,
 // semua platform). Download format terbaik via yt-dlp ke file lokal,
 // attach kalau <=25MB, upload ke file hosting kalau di atasnya.
@@ -359,6 +385,35 @@ async function sendOriginalVideo({ captionText, sourceUrl, send, cleanup, fallba
         fs.rmSync(local.tempDir, { recursive: true, force: true });
     }
     if (fallbackUrl) {
+        // yt-dlp gagal sesaat (kasus 2026-12-15: video 485KB cuma jadi
+        // embed+tombol) — jangan langsung menyerah ke tombol. Download
+        // file dari URL fallback (TikWM hdplay) ke lokal, verifikasi,
+        // lalu attach/host sama seperti hasil yt-dlp.
+        const fbFile = await downloadUrlToFile(fallbackUrl);
+        if (fbFile) {
+            try {
+                if (fbFile.size <= MAX_ATTACH_BYTES) {
+                    const row = safeLinkRow('View / Download Link', sourceUrl);
+                    const attachment = new AttachmentBuilder(fbFile.file, { name: 'video.mp4' });
+                    await send({ embeds: [embed], files: [attachment], components: row ? [row] : [] });
+                    fs.rmSync(fbFile.tempDir, { recursive: true, force: true });
+                    if (cleanup) { try { await cleanup(); } catch (e) {} }
+                    return true;
+                }
+                const hostUrl = await uploadToHost(fbFile.file);
+                if (hostUrl) {
+                    const row = safeLinkRow('View / Download Link', hostUrl, sourceUrl);
+                    const sizeMB = (fbFile.size / 1048576).toFixed(0);
+                    await send({ embeds: [platformEmbed(sourceUrl, `${captionText}\n📹 ${sizeMB}MB\n⬇️ Download: ${hostUrl}`)], components: row ? [row] : [] });
+                    fs.rmSync(fbFile.tempDir, { recursive: true, force: true });
+                    if (cleanup) { try { await cleanup(); } catch (e) {} }
+                    return true;
+                }
+            } catch (err) {
+                console.error('sendOriginalVideo gagal kirim file fallback:', err.message);
+            }
+            fs.rmSync(fbFile.tempDir, { recursive: true, force: true });
+        }
         return sendVideo({ captionText, videoUrl: fallbackUrl, sourceUrl, send, cleanup });
     }
     if (cleanup) { try { await cleanup(); } catch (e) {} }
