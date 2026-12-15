@@ -1166,11 +1166,23 @@ async function ytdlpDownloadLocal(url) {
         const outPath = path.join(tmpDir, 'video.mp4');
         const fmt = 'bv*+ba/b';
         const maxMB = Math.floor(HOST_MAX_BYTES / 1048576);
-        const okDl = await new Promise((resolve) => {
-            execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings', ...jsRuntimeArgs, '-f', fmt, '-S', 'res,fps,ext:mp4:m4a', '--merge-output-format', 'mp4', '--max-filesize', `${maxMB}M`, '-o', outPath, url], { timeout: 600000 }, (err) => {
-                resolve(!err && fs.existsSync(outPath));
+        // Retry 1x (jeda 3 detik): kegagalan yt-dlp sesaat jangan
+        // langsung menjatuhkan hasil jadi embed+tombol (kasus berulang
+        // 2026-12-14/15). Alasan gagal dicatat ke log biar penyebabnya
+        // ketahuan, bukan ditebak.
+        let okDl = false;
+        for (let attempt = 1; attempt <= 2 && !okDl; attempt++) {
+            okDl = await new Promise((resolve) => {
+                execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings', ...jsRuntimeArgs, '-f', fmt, '-S', 'res,fps,ext:mp4:m4a', '--merge-output-format', 'mp4', '--max-filesize', `${maxMB}M`, '-o', outPath, url], { timeout: 600000, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
+                    if (err) {
+                        const tail = String(stderr || '').trim().split('\n').slice(-3).join(' | ');
+                        console.error(`ytdlpDownloadLocal gagal (percobaan ${attempt}/2):`, url, '|', tail || err.message);
+                    }
+                    resolve(!err && fs.existsSync(outPath));
+                });
             });
-        });
+            if (!okDl && attempt === 1) await new Promise(r => setTimeout(r, 3000));
+        }
         if (!okDl) { fs.rmSync(tmpDir, { recursive: true, force: true }); return null; }
         const size = fs.statSync(outPath).size;
         if (size < MIN_VIDEO_BYTES) { fs.rmSync(tmpDir, { recursive: true, force: true }); return null; }
