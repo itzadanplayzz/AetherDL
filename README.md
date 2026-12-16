@@ -46,28 +46,6 @@ Paste a link in chat or use a slash command — the video lands right back in Di
 
 **Supported platforms:** TikTok · Instagram · YouTube · X/Twitter · Facebook · Reddit · Pinterest
 
-## 🚀 Quick Start
-
-```bash
-git clone https://github.com/itzadanplayzz/AetherDL.git
-cd AetherDL
-npm install
-```
-
-Create a `.env` file in the project root:
-
-```env
-BOT_TOKEN=your-discord-bot-token
-```
-
-Then run it:
-
-```bash
-node Index.js
-```
-
-> **Requirements:** Node.js 18+, `ffmpeg`, and `yt-dlp` on the host. Never commit your bot token — `.env` is already gitignored.
-
 ## 🧰 Tech Stack
 
 <div align="center">
