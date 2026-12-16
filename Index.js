@@ -36,7 +36,7 @@ const DENO = path.join(__dirname, 'bin', 'deno');
 const jsRuntimeArgs = fs.existsSync(DENO) ? ['--js-runtimes', `deno:${DENO}`] : [];
 
 // Situs yang boleh diproses bot (mencegah bot mendownload link web sembarangan)
-const supportedDomains = ['tiktok.com', 'instagram.com', 'youtube.com', 'youtu.be', 'twitter.com', 'x.com', 'facebook.com', 'fb.watch', 'reddit.com', 'pinterest.com'];
+const supportedDomains = ['tiktok.com', 'instagram.com', 'youtube.com', 'youtu.be', 'twitter.com', 'x.com', 'facebook.com', 'fb.watch', 'reddit.com', 'redd.it', 'pinterest.com', 'pin.it'];
 // ID pesan yang sudah diproses — cegah proses ganda (mis. pesan masuk
 // bersamaan dengan scan catch-up setelah restart).
 const handledMessageIds = new Set();
@@ -124,8 +124,8 @@ function getPlatformInfo(url) {
     if (u.includes('youtube.com') || u.includes('youtu.be')) return { name: 'YouTube', logo: fav('youtube.com'), color: 0xFF0000 };
     if (u.includes('x.com') || u.includes('twitter.com')) return { name: 'X', logo: fav('x.com'), color: 0xFFFFFF };
     if (u.includes('facebook.com') || u.includes('fb.watch')) return { name: 'Facebook', logo: fav('facebook.com'), color: 0x1877F2 };
-    if (u.includes('reddit.com')) return { name: 'Reddit', logo: fav('reddit.com'), color: 0xFF4500 };
-    if (u.includes('pinterest.com')) return { name: 'Pinterest', logo: fav('pinterest.com'), color: 0xE60023 };
+    if (u.includes('reddit.com') || u.includes('redd.it')) return { name: 'Reddit', logo: fav('reddit.com'), color: 0xFF4500 };
+    if (u.includes('pinterest.com') || u.includes('pin.it')) return { name: 'Pinterest', logo: fav('pinterest.com'), color: 0xE60023 };
     return { name: 'Video', logo: fav('discord.com'), color: 0x5865F2 };
 }
 
@@ -368,11 +368,11 @@ async function sendOriginalVideo({ captionText, sourceUrl, send, cleanup, fallba
     const embed = platformEmbed(sourceUrl, captionText);
     const finish = async () => { if (cleanup) { try { await cleanup(); } catch (e) {} } };
     // Kirim file lokal: attach kalau <=25MB, upload hosting kalau di atasnya.
-    const trySendFile = async (local) => {
+    const trySendFile = async (local, name = 'video.mp4') => {
         try {
             if (local.size <= MAX_ATTACH_BYTES) {
                 const row = safeLinkRow('View / Download Link', sourceUrl);
-                const attachment = new AttachmentBuilder(local.file, { name: 'video.mp4' });
+                const attachment = new AttachmentBuilder(local.file, { name });
                 await send({ embeds: [embed], files: [attachment], components: row ? [row] : [] });
                 return true;
             }
@@ -401,7 +401,8 @@ async function sendOriginalVideo({ captionText, sourceUrl, send, cleanup, fallba
             // (TikWM hdplay) ke lokal, verifikasi, attach/host.
             const fbFile = await downloadUrlToFile(fallbackUrl);
             if (fbFile) {
-                const sent = await trySendFile(fbFile);
+                const ext = (fallbackUrl.split('?')[0].match(/\.(gif|jpe?g|png|webp)$/i) || [])[1];
+                const sent = await trySendFile(fbFile, ext ? `media.${ext.toLowerCase()}` : 'video.mp4');
                 fs.rmSync(fbFile.tempDir, { recursive: true, force: true });
                 if (sent) return true;
             }
@@ -998,6 +999,57 @@ function ytdlpGetAudio(url, outPath) {
     });
 }
 
+
+// Pinterest ngeblok yt-dlp (403 JSON metadata) dan pin.it redirect ke
+// halaman login. Jalur khusus: ambil pin id (dari URL /pin/<id> atau
+// redirect pin.it), lalu tanya API widget publik Pinterest buat URL
+// media aslinya (video tertinggi / embed original / gambar originals).
+async function getPinterestMedia(url) {
+    try {
+        let pinId = (url.match(/\/pin\/(\d+)/) || [])[1];
+        // pin.it redirect berantai (api.pinterest.com/url_shortener ->
+        // halaman login berisi /pin/<id>), ikuti manual sampai ketemu.
+        let hop = url;
+        for (let i = 0; i < 5 && !pinId; i++) {
+            const res = await fetch(hop, { redirect: 'manual', signal: AbortSignal.timeout(30000) });
+            const loc = res.headers.get('location') || '';
+            if (!loc) break;
+            pinId = (decodeURIComponent(loc).match(/\/pin\/(\d+)/) || [])[1];
+            hop = loc;
+        }
+        if (!pinId) return null;
+        const api = `https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=${pinId}`;
+        const res = await fetch(api, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+            signal: AbortSignal.timeout(30000),
+        });
+        if (!res.ok) return null;
+        const data = await res.json();
+        const pin = data && data.data && data.data[0];
+        if (!pin) return null;
+        const vlist = pin.videos && pin.videos.video_list;
+        if (vlist) {
+            const vids = Object.values(vlist).filter(v => v && v.url);
+            if (vids.length) {
+                vids.sort((a, b) => (b.height || 0) - (a.height || 0));
+                return vids[0].url;
+            }
+        }
+        if (pin.embed && pin.embed.src) return pin.embed.src;
+        if (pin.images) {
+            const imgs = Object.values(pin.images).filter(i => i && i.url);
+            if (imgs.length) {
+                imgs.sort((a, b) => (b.width || 0) - (a.width || 0));
+                return imgs[0].url.replace(/\/\d+x\//, '/originals/');
+            }
+        }
+        return null;
+    } catch (e) {
+        console.error('getPinterestMedia gagal:', e.message);
+        return null;
+    }
+}
+
 async function getMultiMedia(url, isAudioOnly = false) {
     try {
         if (isAudioOnly) {
@@ -1008,6 +1060,10 @@ async function getMultiMedia(url, isAudioOnly = false) {
             if (ok) return { success: true, file: outPath, tempDir: tmpDir };
             fs.rmSync(tmpDir, { recursive: true, force: true });
             return { success: false };
+        }
+        if (url.includes('pinterest.com') || url.includes('pin.it')) {
+            const pinUrl = await getPinterestMedia(url);
+            if (pinUrl) return { success: true, url: pinUrl };
         }
         const mediaUrl = await ytdlpGetUrl(url);
         if (mediaUrl) return { success: true, url: mediaUrl };
@@ -1598,7 +1654,7 @@ client.on('interactionCreate', async (interaction) => {
     const isSupported = supportedDomains.some(domain => targetUrl.includes(domain));
 
     if (!isSupported) {
-        return interaction.reply({ content: '❌ Please enter a valid media link (TikTok, IG, YT, X, FB).', flags: MessageFlags.Ephemeral });
+        return interaction.reply({ content: '❌ Please enter a valid media link (TikTok, IG, YT, X, FB, Reddit, Pinterest).', flags: MessageFlags.Ephemeral });
     }
 
     // Di server asdaw, slash command hanya di #bot-downloader.
