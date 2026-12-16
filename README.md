@@ -1,38 +1,95 @@
-![AetherDL](aetherdl-banner.png)
+<div align="center">
 
-# AetherDL
+<img src="aetherdl-banner.gif" width="100%" alt="AetherDL banner" />
 
-![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)
-![Node.js](https://img.shields.io/badge/Node.js-18%2B-green.svg)
-![discord.js](https://img.shields.io/badge/discord.js-14.28.1-blue.svg)
-![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?logo=javascript&logoColor=black)
+<img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=19&pause=900&color=9B8CFF&center=true&vCenter=true&width=640&lines=Paste+a+link%2C+get+the+video;TikTok+%C2%B7+Instagram+%C2%B7+YouTube+%C2%B7+X;Original+resolution%2C+zero+fuss;Clean+channel%2C+tidy+status+messages" alt="Typing SVG" />
 
-Bot Discord untuk download video dari TikTok, Instagram, YouTube, X, Facebook, dan lainnya. Paste link di chat atau pakai slash command — video langsung dikirim ke Discord.
+<br/>
 
-## Fitur
+[![discord.js](https://img.shields.io/badge/discord.js-v14-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.js.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![yt-dlp](https://img.shields.io/badge/yt--dlp-powered-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://github.com/yt-dlp/yt-dlp)
+[![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge)](LICENSE)
 
-- **Auto-detect**: paste link media di chat, bot otomatis proses dan kirim hasilnya.
-- **Resolusi asli**: video diambil dalam resolusi aslinya.
-- **File langsung**: video ≤ 25MB dikirim sebagai file (bisa di-play inline di Discord); di atas itu dikirim sebagai tombol link download.
-- **Video HD**: hasil merge resolusi pilihan di atas 25MB di-upload ke file hosting dan dikirim link HD-nya.
-- **Privasi**: pesan link kamu dihapus setelah hasil terkirim, jadi tidak kelihatan siapa yang minta.
+[![Stars](https://img.shields.io/github/stars/itzadanplayzz/AetherDL?style=flat-square&color=FFD700)](https://github.com/itzadanplayzz/AetherDL/stargazers)
+[![Forks](https://img.shields.io/github/forks/itzadanplayzz/AetherDL?style=flat-square&color=9B8CFF)](https://github.com/itzadanplayzz/AetherDL/network/members)
+[![Last commit](https://img.shields.io/github/last-commit/itzadanplayzz/AetherDL?style=flat-square&color=00C853)](https://github.com/itzadanplayzz/AetherDL/commits/main)
+[![Repo size](https://img.shields.io/github/repo-size/itzadanplayzz/AetherDL?style=flat-square&color=FF6EC7)](https://github.com/itzadanplayzz/AetherDL)
 
-## Command
+**A Discord downloader bot for TikTok, Instagram, YouTube, X, Facebook, Reddit, and Pinterest.**
+Paste a link in chat or use a slash command — the video lands right back in Discord.
 
-| Command | Fungsi |
+</div>
+
+---
+
+## ✨ Features
+
+| | |
 |---|---|
-| `/use <link>` | Download video (opsional: pilih `resolusi` 360p / 480p / 720p / 1080p) |
-| `/usemp4 <link>` | Download video sebagai MP4 (opsional: `resolusi`) |
-| `/usemp3 <link>` | Download audio sebagai MP3 |
+| 🔍 **Auto-detect** | Paste a media link in chat; the bot processes it and sends the result automatically |
+| 🎞️ **Original resolution** | Videos are fetched at their native quality, with optional resolution picks from 144p to 2160p |
+| 📎 **Direct file** | Videos up to 25 MB arrive as playable Discord attachments; larger ones come as a download button |
+| 🌐 **HD hosting** | Merged HD renders over 25 MB are uploaded to file hosting and delivered as a link |
+| 🧹 **Tidy channel** | Status messages clean themselves up — the hourglass vanishes when done, the checkmark after 30 minutes |
+| 🔒 **Private by default** | Your link message is deleted once the result is sent, so nobody sees who asked |
+| 🏷️ **Tag support** | Optionally tag a user on the download result |
 
-Platform: TikTok, Instagram, YouTube, X/Twitter, Facebook, Reddit, Pinterest.
+## 🎮 Commands
 
-## Jalankan sendiri
+| Command | Description |
+|---|---|
+| `/use <link>` | Download a video (optional `resolusi`: 144p – 2160p, empty = original) |
+| `/usemp4 <link>` | Download as MP4 (optional `resolusi`) |
+| `/usemp3 <link>` | Download the audio as MP3 |
+| `/picture <link>` | Grab the largest available thumbnail / picture |
+
+**Supported platforms:** TikTok · Instagram · YouTube · X/Twitter · Facebook · Reddit · Pinterest
+
+## 🚀 Quick Start
 
 ```bash
+git clone https://github.com/itzadanplayzz/AetherDL.git
+cd AetherDL
 npm install
-# isi TOKEN bot Discord di .env
+```
+
+Create a `.env` file in the project root:
+
+```env
+BOT_TOKEN=your-discord-bot-token
+```
+
+Then run it:
+
+```bash
 node Index.js
 ```
 
-Butuh Node.js, `ffmpeg`, dan `yt-dlp`. Token bot Discord **jangan** di-commit — pakai file `.env` (sudah di-`.gitignore`).
+> **Requirements:** Node.js 18+, `ffmpeg`, and `yt-dlp` on the host. Never commit your bot token — `.env` is already gitignored.
+
+## 🧰 Tech Stack
+
+<div align="center">
+
+<img src="https://skillicons.dev/icons?i=nodejs,js,discord,github,vscode&theme=dark" alt="Tech stack" />
+
+<br/><br/>
+
+`discord.js v14` · `yt-dlp` · `ffmpeg` · `tikwm` fallback
+
+</div>
+
+## 🙏 Credits
+
+- Developed and maintained by **[itzadanplayzz](https://github.com/itzadanplayzz)**
+
+## 📄 License
+
+Released under the [GPL-3.0](LICENSE) license. Use it, modify it, and share it under the terms of the license.
+
+<div align="center">
+
+**⭐ If AetherDL saved you a download, drop a star!**
+
+</div>
