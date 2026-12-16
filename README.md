@@ -9,7 +9,7 @@
 [![discord.js](https://img.shields.io/badge/discord.js-v14-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.js.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![yt-dlp](https://img.shields.io/badge/yt--dlp-powered-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://github.com/yt-dlp/yt-dlp)
-[![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge)](LICENSE)
+[![License](https://img.shields.io/badge/License-Proprietary-red?style=for-the-badge)](LICENSE)
 
 [![Stars](https://img.shields.io/github/stars/itzadanplayzz/AetherDL?style=flat-square&color=FFD700)](https://github.com/itzadanplayzz/AetherDL/stargazers)
 [![Forks](https://img.shields.io/github/forks/itzadanplayzz/AetherDL?style=flat-square&color=9B8CFF)](https://github.com/itzadanplayzz/AetherDL/network/members)
@@ -86,7 +86,7 @@ node Index.js
 
 ## 📄 License
 
-Released under the [GPL-3.0](LICENSE) license. Use it, modify it, and share it under the terms of the license.
+Proprietary — all rights reserved. This code is published for viewing only; using, copying, modifying, or distributing it without prior written permission from the copyright holder is not allowed. See [LICENSE](LICENSE). Want permission to use it? Open an [issue](https://github.com/itzadanplayzz/AetherDL/issues) and ask.
 
 <div align="center">
 
