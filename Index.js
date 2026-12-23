@@ -29,11 +29,17 @@ const YTDLP = (() => {
     return 'yt-dlp';
 })();
 
-// Deno = JS runtime buat yt-dlp (tanpa ini, YouTube cuma ngasih format
-// video-only dan `best` gagal "Requested format is not available").
-// Hanya dipakai kalau bin/deno ada (di laptop user belum tentu ada).
+// JS runtime buat yt-dlp menyelesaikan challenge YouTube (EJS). Tanpa
+// runtime, sebagian format hilang — di Altare (bin cuma yt-dlp, tanpa
+// deno) probe bv* Shorts gagal total 2026-12-23 dan hasilnya jatuh ke
+// foto thumbnail, padahal probe yang sama jalan di VM lokal. Deno di
+// bin/ kalau ada; kalau tidak, pakai Node yang menjalankan bot ini
+// sendiri (process.execPath — di Altare Node selalu ada karena bot-nya
+// jalan pakai Node), jadi tidak perlu binary tambahan.
 const DENO = path.join(__dirname, 'bin', 'deno');
-const jsRuntimeArgs = fs.existsSync(DENO) ? ['--js-runtimes', `deno:${DENO}`] : [];
+const jsRuntimeArgs = fs.existsSync(DENO)
+    ? ['--js-runtimes', `deno:${DENO}`]
+    : ['--js-runtimes', `node:${process.execPath}`];
 
 // Situs yang boleh diproses bot (mencegah bot mendownload link web sembarangan)
 const supportedDomains = ['tiktok.com', 'instagram.com', 'youtube.com', 'youtu.be', 'twitter.com', 'x.com', 'facebook.com', 'fb.watch', 'reddit.com', 'redd.it', 'pinterest.com', 'pin.it'];
@@ -972,8 +978,11 @@ async function ytdlpGetUrl(url, attempts = 2) {
             execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings',
                 ...jsRuntimeArgs, '-f', 'best[ext=mp4]/best', '--get-url', url],
                 { timeout: 60000, maxBuffer: 1024 * 1024 },
-                (err, stdout) => {
-                    if (err) return resolve(null);
+                (err, stdout, stderr) => {
+                    if (err) {
+                        console.error('ytdlpGetUrl error:', url, String(stderr || err.message || '').trim().slice(0, 500));
+                        return resolve(null);
+                    }
                     const line = stdout.trim().split('\n').filter(Boolean)[0];
                     resolve(line || null);
                 });
@@ -996,8 +1005,13 @@ function ytdlpHasVideoFormat(url) {
         execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings',
             ...jsRuntimeArgs, '-f', 'bv*', '--get-url', url],
             { timeout: 60000, maxBuffer: 1024 * 1024 },
-            (err, stdout) => {
-                resolve(!err && !!stdout.trim());
+            (err, stdout, stderr) => {
+                const ok = !err && !!stdout.trim();
+                // Log alasan gagalnya — sebelumnya stderr dibuang, jadi
+                // kegagalan probe di Altare 2026-12-23 tidak bisa
+                // didiagnosis dari log sama sekali.
+                if (!ok) console.error('ytdlpHasVideoFormat gagal:', url, String(stderr || (err && err.message) || '').trim().slice(0, 500));
+                resolve(ok);
             });
     });
 }
