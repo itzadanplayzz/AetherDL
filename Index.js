@@ -988,6 +988,20 @@ async function ytdlpGetUrl(url, attempts = 2) {
     return null;
 }
 
+// Probe: ada format video-only (bv*) atau tidak. URL-nya dibuang —
+// ini cuma penanda "ini video, bukan foto" buat kasus format gabungan
+// tidak tersedia (YouTube Shorts). Lihat catatan di getMultiMedia.
+function ytdlpHasVideoFormat(url) {
+    return new Promise((resolve) => {
+        execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings',
+            ...jsRuntimeArgs, '-f', 'bv*', '--get-url', url],
+            { timeout: 60000, maxBuffer: 1024 * 1024 },
+            (err, stdout) => {
+                resolve(!err && !!stdout.trim());
+            });
+    });
+}
+
 function ytdlpGetAudio(url, outPath) {
     return new Promise((resolve) => {
         execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings',
@@ -1067,6 +1081,16 @@ async function getMultiMedia(url, isAudioOnly = false) {
         }
         const mediaUrl = await ytdlpGetUrl(url);
         if (mediaUrl) return { success: true, url: mediaUrl };
+        // YouTube Shorts (kasus 2026-12-23, link YSrDDB6p860): format
+        // gabungan video+audio (best) TIDAK tersedia, cuma format
+        // video-only + audio-only terpisah, jadi --get-url best gagal
+        // "Requested format is not available" dan hasil jatuh ke foto
+        // thumbnail. Padahal sendOriginalVideo bisa download bv*+ba
+        // lalu merge ffmpeg. Jadi kalau format video-only ada, anggap
+        // sukses tanpa URL fallback — jalur merge yang kerja. Postingan
+        // foto beneran tidak punya format video, probe ini gagal dan
+        // fallback foto tetap jalan seperti sebelumnya.
+        if (await ytdlpHasVideoFormat(url)) return { success: true, url: null };
     } catch (err) {
         console.error('yt-dlp error:', err.message);
     }
@@ -1329,21 +1353,27 @@ client.once('clientReady', async () => {
 // indikator "typing" (seperti "thinking" di slash command), tanpa pesan
 // loading publik yang nyangkut di channel.
 
-// Hapus pesan link user, dengan retry sekali (jeda 2 detik) kalau gagal.
+// Hapus pesan link user, retry 3x (jeda 1 lalu 2 detik) kalau gagal.
 // Cuma hapus pesan yang berisi link dari domain yang didukung — jangan
 // pernah hapus pesan biasa. Return true kalau berhasil / sudah terhapus.
+// JANGAN gate di message.deletable: flag itu dari cache permission dan
+// bisa false sesaat padahal bot sebenarnya boleh hapus — dulu itu bikin
+// hapus-awal ke-skip diam-diam (tanpa log), pesan baru kehapus di akhir
+// setelah hasil terkirim (laporan Raden 2026-12-18). Coba hapus saja,
+// error-nya yang dicatat. Cek SEMUA link di pesan, bukan cuma yang
+// pertama (link pertama bisa bukan domain yang didukung).
 async function tryDeleteMessage(message, label) {
-    if (!message || !message.deletable) return false;
-    const m = (message.content || '').match(/(https?:\/\/[^\s]+)/);
-    if (!m || !supportedDomains.some((d) => m[1].includes(d))) return false;
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    if (!message) return false;
+    const urls = [...(message.content || '').matchAll(/(https?:\/\/[^\s]+)/g)].map((m) => m[1]);
+    if (!urls.some((u) => supportedDomains.some((d) => u.includes(d)))) return false;
+    for (let attempt = 1; attempt <= 3; attempt++) {
         try { await message.delete(); return true; }
         catch (e) {
             // 10008 = Unknown Message: pesannya sudah terhapus (mis. dihapus
             // duluan oleh catch-up / percobaan sebelumnya) — bukan error.
             if (e.code === 10008) return true;
             console.error(`Gagal hapus pesan (${label}, percobaan ${attempt}):`, e.code || e.message);
-            if (attempt === 1) await new Promise((r) => setTimeout(r, 2000));
+            if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 1000));
         }
     }
     return false;
@@ -1385,6 +1415,17 @@ async function handleMediaMessage(message) {
     if (!targetUrls.length) return false;
     if (handledMessageIds.has(message.id)) return false;
     handledMessageIds.add(message.id);
+    // Catat pengirim ke file lokal saja (bukan bot.log / channel):
+    // pesan link auto-dihapus, jadi tanpa ini pengirim tidak bisa
+    // dicek lagi sesudahnya (kasus 2026-12-19, Raden nanya siapa
+    // yang ngirim link dan log tidak punya jawabannya).
+    try {
+        fs.appendFileSync(path.join(__dirname, 'sender-log.jsonl'), JSON.stringify({
+            ts: new Date().toISOString(), via: 'message',
+            authorId: message.author.id, author: message.author.tag,
+            channelId: message.channel.id, urls: targetUrls,
+        }) + '\n');
+    } catch (e) {}
 
     // Di server asdaw, bot hanya merespon link di #bot-downloader.
     // Link di channel asdaw lain: hapus pesannya, jangan diproses.
@@ -1506,7 +1547,8 @@ async function handleMediaMessage(message) {
                 send: (msg) => sendTagged(msg),
                 cleanup: stopTyping,
             });
-        } else {
+        }
+        if (!sent) {
             // Bukan video (mis. postingan foto / carousel IG) — coba kirim fotonya.
             const imgs = await ytdlpGetImages(targetUrl);
             if (imgs.success) {
@@ -1646,6 +1688,13 @@ client.on('interactionCreate', async (interaction) => {
     const tagIds = [...new Set([...rawLink.matchAll(/<@!?(\d+)>/g)].map((m) => m[1]))];
     const targetUrl = (rawLink.match(/(https?:\/\/[^\s<>]+)/) || [])[1] || rawLink.trim();
     const captionText = `<${targetUrl}>`;
+    try {
+        fs.appendFileSync(path.join(__dirname, 'sender-log.jsonl'), JSON.stringify({
+            ts: new Date().toISOString(), via: commandName,
+            authorId: interaction.user.id, author: interaction.user.tag,
+            channelId: interaction.channelId, urls: [targetUrl],
+        }) + '\n');
+    } catch (e) {}
     const sendTagged = (msg) => interaction.channel.send(tagIds.length
         ? { ...msg, content: tagIds.map((id) => `<@${id}>`).join(' '), allowedMentions: { users: tagIds } }
         : msg);
@@ -1853,7 +1902,20 @@ client.on('interactionCreate', async (interaction) => {
                     } else {
                         // Upload gagal / hasil di atas batas host — fallback ke link biasa.
                         const result = await getMultiMedia(targetUrl, false);
-                        if (result.success) {
+                        if (result.success && !result.url) {
+                            // Video tanpa format gabungan (mis. Shorts):
+                            // tidak ada URL fallback, langsung jalur merge.
+                            const okMerge = await sendOriginalVideo({
+                                captionText,
+                                sourceUrl: targetUrl,
+                                send: (msg) => sendTagged(msg),
+                                cleanup: () => interaction.deleteReply(),
+                                fallbackUrl: null,
+                            });
+                            if (!okMerge) {
+                                try { await interaction.editReply({ content: '❌ Failed to process media. Server unavailable or invalid link.' }); } catch (e) {}
+                            }
+                        } else if (result.success) {
                             const fbRes = await sendVideo({
                                 captionText,
                                 videoUrl: result.url,
@@ -1881,15 +1943,17 @@ client.on('interactionCreate', async (interaction) => {
                 return;
             }
             const result = await getMultiMedia(targetUrl, false);
+            let sentVideo = false;
             if (result.success) {
-                await sendOriginalVideo({
+                sentVideo = await sendOriginalVideo({
                     captionText,
                     sourceUrl: targetUrl,
                     fallbackUrl: result.url,
                     send: (msg) => sendTagged(msg),
                     cleanup: () => interaction.deleteReply(),
                 });
-            } else {
+            }
+            if (!sentVideo) {
                 // Bukan video (mis. postingan foto / carousel IG) — coba kirim fotonya.
                 const imgs = await ytdlpGetImages(targetUrl);
                 if (imgs.success) {
@@ -1897,10 +1961,14 @@ client.on('interactionCreate', async (interaction) => {
                         new AttachmentBuilder(f, { name: `foto_${i + 1}.jpg` })
                     );
                     await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
-                    await interaction.deleteReply();
+                    try { await interaction.deleteReply(); } catch (e) {}
                     fs.rmSync(imgs.tempDir, { recursive: true, force: true });
                 } else {
-                    await interaction.editReply({ content: '❌ Failed to process media. Server unavailable or invalid link.' });
+                    try {
+                        await interaction.editReply({ content: '❌ Failed to process media. Server unavailable or invalid link.' });
+                    } catch (e) {
+                        await sendTagged({ content: '❌ Failed to process media. Server unavailable or invalid link.' });
+                    }
                 }
             }
         }
