@@ -37,9 +37,16 @@ const YTDLP = (() => {
 // sendiri (process.execPath — di Altare Node selalu ada karena bot-nya
 // jalan pakai Node), jadi tidak perlu binary tambahan.
 const DENO = path.join(__dirname, 'bin', 'deno');
-const jsRuntimeArgs = fs.existsSync(DENO)
-    ? ['--js-runtimes', `deno:${DENO}`]
-    : ['--js-runtimes', `node:${process.execPath}`];
+const jsRuntimeArgs = [
+    ...(fs.existsSync(DENO)
+        ? ['--js-runtimes', `deno:${DENO}`]
+        : ['--js-runtimes', `node:${process.execPath}`]),
+    // IP Altare kena cek bot YouTube ("Sign in to confirm you're not a
+    // bot", log 2026-12-23 14:13) pada client default; client mweb
+    // masih ngasih format. default tetap pertama biar resolusi asli
+    // kepakai kalau tidak diblokir, mweb cuma fallback.
+    '--extractor-args', 'youtube:player_client=default,mweb',
+];
 
 // Situs yang boleh diproses bot (mencegah bot mendownload link web sembarangan)
 const supportedDomains = ['tiktok.com', 'instagram.com', 'youtube.com', 'youtu.be', 'twitter.com', 'x.com', 'facebook.com', 'fb.watch', 'reddit.com', 'redd.it', 'pinterest.com', 'pin.it'];
