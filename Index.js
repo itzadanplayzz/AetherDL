@@ -1444,19 +1444,22 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe client YouTube sekali per boot (2026-12-24): IP Altare kena
-    // cek bot, jadi catat client mana yang masih lolos ke crash.log
-    // tanpa harus nunggu user tes satu-satu. Jalan di background.
+    // Probe YouTube sekali per boot (2026-12-24/25): IP Altare kena cek
+    // bot; dengan cookies akun cadangan cek bot lolos tapi format audio
+    // tidak tersedia. Catat format yang benar-benar dikasih client
+    // default/mweb ke crash.log biar selector-nya bisa disesuaikan.
     (async () => {
-        for (const pc of ['mweb', 'android_vr', 'tv', 'ios', 'android', 'web_safari']) {
+        const cookieArgs = fs.existsSync(path.join(__dirname, 'cookies.txt'))
+            ? ['--cookies', path.join(__dirname, 'cookies.txt')] : [];
+        for (const pc of ['default', 'mweb']) {
             try {
                 const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
-                    ...(fs.existsSync(path.join(__dirname, 'cookies.txt')) ? ['--cookies', path.join(__dirname, 'cookies.txt')] : []),
-                    '--js-runtimes', `node:${process.execPath}`,
+                    ...cookieArgs, '--js-runtimes', `node:${process.execPath}`,
                     '--extractor-args', `youtube:player_client=${pc}`,
-                    '-f', 'bestaudio', '--get-url', 'https://youtu.be/k1EsFvN6y4s'], 45000);
-                appendCrashLog('ytProbe', `client=${pc} ${!r.err && r.stdout.trim() ? 'OK' : 'FAIL ' + (r.stderr || '').slice(-220).replace(/\n/g, ' ')}`);
-            } catch (e) { appendCrashLog('ytProbe', `client=${pc} FAIL ${e.message}`); }
+                    '-F', 'https://youtu.be/k1EsFvN6y4s'], 60000);
+                const ids = (r.stdout.match(/^\S+\s+(?:mp4|webm|m4a)\s/gm) || []).map((x) => x.trim()).join(',');
+                appendCrashLog('ytFormats', `client=${pc} ids=${ids || '-'} err=${(r.stderr || '').slice(-200).replace(/\n/g, ' ')}`);
+            } catch (e) { appendCrashLog('ytFormats', `client=${pc} FAIL ${e.message}`); }
         }
     })().catch(() => {});
 });
