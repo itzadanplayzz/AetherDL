@@ -1516,6 +1516,14 @@ async function handleMediaMessage(message) {
     const sendTagged = (msg) => message.channel.send(tagIds.length && typeof msg === 'object'
         ? { ...msg, content: [tagIds.map((id) => `<@${id}>`).join(' '), msg.content].filter(Boolean).join('\n'), allowedMentions: { users: tagIds } }
         : msg);
+    // Shortcut tanpa slash (request ir 2026-12-24): ketik "mp3 <link>"
+    // hasilnya mp3, "picture/foto <link>" hasilnya foto, "mp4 <link>"
+    // video seperti biasa. Buat yang malas ngetik perintah slash.
+    const shortcutMatch = (message.content || '').trim().match(/^\.?(mp3|mp4|picture|pic|foto)\b/i);
+    const shortcutMode = !shortcutMatch ? null
+        : shortcutMatch[1].toLowerCase() === 'mp3' ? 'mp3'
+        : shortcutMatch[1].toLowerCase() === 'mp4' ? null
+        : 'picture';
     let anySent = false;
     for (let i = 0; i < targetUrls.length; i++) {
     const targetUrl = targetUrls[i];
@@ -1532,8 +1540,86 @@ async function handleMediaMessage(message) {
     const isTikTok = targetUrl.includes('tiktok.com');
     let sent = false;
 
+    // SHORTCUT "mp3 <link>" — sama seperti /usemp3.
+    if (shortcutMode === 'mp3') {
+        let result = isTikTok ? await getAudio(targetUrl) : await getMultiMedia(targetUrl, true);
+        const tikwmAudioLimited = isTikTok && !!result.limited;
+        if (!result.success && isTikTok) {
+            console.log('TikWM audio gagal, fallback ke yt-dlp untuk:', targetUrl);
+            result = await getMultiMedia(targetUrl, true);
+        }
+        if (result.success) {
+            if (tikwmState.limited) await announceTikwmRecovered(message.channel);
+            const dlUrl = result.url || targetUrl;
+            const row = safeLinkRow('View / Download MP3', dlUrl, targetUrl);
+            try {
+                const attachment = result.file
+                    ? new AttachmentBuilder(result.file, { name: 'audio.mp3' })
+                    : new AttachmentBuilder(result.url, { name: `${isTikTok ? (result.title || 'audio') : 'audio'}.mp3` });
+                await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: [attachment], components: row ? [row] : [] });
+                sent = true;
+            } catch (err) {
+                await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], components: row ? [row] : [] });
+                sent = true;
+            }
+            if (result.tempDir) fs.rmSync(result.tempDir, { recursive: true, force: true });
+        } else if (tikwmAudioLimited) {
+            queueTikwmLink({ url: targetUrl, channelId: message.channel.id, userId: message.author.id, kind: 'usemp3' });
+            const justAnnounced = await announceTikwmLimit(message.channel);
+            if (!justAnnounced) await sendTagged({ content: `⏳ Your link has been queued and will be processed automatically once TikTok is back.\n${captionText}` });
+        } else {
+            await sendTagged({ content: `❌ Failed to process media. Server unavailable or invalid link.\n${captionText}` });
+        }
+        stopTyping();
+    }
+
+    // SHORTCUT "picture/foto <link>" — sama seperti /picture.
+    else if (shortcutMode === 'picture') {
+        if (isTikTok) {
+            const result = await getTikTok(targetUrl);
+            if (result.success) {
+                if (tikwmState.limited) await announceTikwmRecovered(message.channel);
+                if (!result.isVideo && result.urls.length > 0) {
+                    const attachments = result.urls.slice(0, 10).map((url, i) => new AttachmentBuilder(url, { name: `foto_${i + 1}.jpg` }));
+                    await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                    sent = true;
+                } else if (result.isVideo) {
+                    await sendTagged({ content: `❌ This looks like a video — just paste the link to download it.\n${captionText}` });
+                } else {
+                    await sendTagged({ content: `❌ Could not retrieve the photos from this post. Please try again later.\n${captionText}` });
+                }
+            } else {
+                console.log('TikWM gagal, fallback ke yt-dlp foto untuk:', targetUrl);
+                const fb = await ytdlpGetImages(targetUrl);
+                if (fb.success) {
+                    const attachments = fb.files.map((file, i) => new AttachmentBuilder(file, { name: `foto_${i + 1}.jpg` }));
+                    await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                    fs.rmSync(fb.tempDir, { recursive: true, force: true });
+                    sent = true;
+                } else if (result.limited) {
+                    queueTikwmLink({ url: targetUrl, channelId: message.channel.id, userId: message.author.id, kind: 'picture' });
+                    const justAnnounced = await announceTikwmLimit(message.channel);
+                    if (!justAnnounced) await sendTagged({ content: `⏳ Your link has been queued and will be processed automatically once TikTok is back.\n${captionText}` });
+                } else {
+                    await sendTagged({ content: `❌ Failed to process media. Server unavailable or invalid link.\n${captionText}` });
+                }
+            }
+        } else {
+            const result = await ytdlpGetImages(targetUrl);
+            if (result.success) {
+                const attachments = result.files.map((file, i) => new AttachmentBuilder(file, { name: `foto_${i + 1}.jpg` }));
+                await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: attachments });
+                fs.rmSync(result.tempDir, { recursive: true, force: true });
+                sent = true;
+            } else {
+                await sendTagged({ content: `❌ Failed to process media. Server unavailable or invalid link.\n${captionText}` });
+            }
+        }
+        stopTyping();
+    }
+
     // JIKA LINK TIKTOK -> Eksekusi pakai Engine 1 (TikWM)
-    if (isTikTok) {
+    else if (isTikTok) {
         const result = await getTikTok(targetUrl);
         if (result.success) {
             // TikWM berhasil lagi setelah sempat limit — beri tahu user.
@@ -1735,7 +1821,7 @@ client.on('interactionCreate', async (interaction) => {
             fields: [
                 {
                     name: 'Cara pakai',
-                    value: '**1. Paste link langsung di chat** — bot otomatis proses. Pesan link kamu langsung dihapus begitu dibaca (privasi, biar tidak kelihatan siapa yang minta).\n**2. Pakai slash command:** `/use <link>`, `/usemp4 <link>`, `/usemp3 <link>`, atau `/picture <link>`.',
+                    value: '**1. Paste link langsung di chat** — bot otomatis proses. Pesan link kamu langsung dihapus begitu dibaca (privasi, biar tidak kelihatan siapa yang minta).\n**Shortcut:** ketik `mp3 <link>` buat audio, `foto <link>` buat foto, `mp4 <link>` buat video.\n**2. Pakai slash command:** `/use <link>`, `/usemp4 <link>`, `/usemp3 <link>`, atau `/picture <link>`.',
                 },
                 {
                     name: 'Perintah',
