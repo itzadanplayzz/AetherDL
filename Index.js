@@ -48,6 +48,12 @@ const jsRuntimeArgs = [
     // (android_vr/tv/ios) ditambah sebagai fallback berikutnya;
     // default tetap pertama biar resolusi asli kepakai kalau lolos.
     '--extractor-args', 'youtube:player_client=default,mweb,android_vr,tv,ios',
+    // Cookies akun cadangan buat lolos cek bot YouTube di IP Altare
+    // (keputusan ir 2026-12-24). File cookies.txt di root app, TIDAK
+    // di-commit ke GitHub. Kalau file tidak ada, argumen tidak dipakai.
+    ...(fs.existsSync(path.join(__dirname, 'cookies.txt'))
+        ? ['--cookies', path.join(__dirname, 'cookies.txt')]
+        : []),
 ];
 
 // Situs yang boleh diproses bot (mencegah bot mendownload link web sembarangan)
@@ -1445,6 +1451,7 @@ client.once('clientReady', async () => {
         for (const pc of ['mweb', 'android_vr', 'tv', 'ios', 'android', 'web_safari']) {
             try {
                 const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
+                    ...(fs.existsSync(path.join(__dirname, 'cookies.txt')) ? ['--cookies', path.join(__dirname, 'cookies.txt')] : []),
                     '--js-runtimes', `node:${process.execPath}`,
                     '--extractor-args', `youtube:player_client=${pc}`,
                     '-f', 'bestaudio', '--get-url', 'https://youtu.be/k1EsFvN6y4s'], 45000);
