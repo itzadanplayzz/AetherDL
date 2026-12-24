@@ -710,8 +710,25 @@ async function probeTikwm() {
     } catch (e) { return null; }
 }
 
+// Log crash/boot ke file (2026-12-24): console Altare cuma nyimpen boot
+// terakhir, jadi penyebab bot mati 09:09-10:11 WIB hari itu tidak ketahuan.
+// crash.log awet antar restart: tiap boot, uncaughtException, dan
+// unhandledRejection dicatat dgn timestamp + stack + pemakaian memori,
+// plus heartbeat terakhir dari proses sebelumnya biar kelihatan gap-nya.
+const CRASH_LOG_FILE = path.join(__dirname, 'crash.log');
+function appendCrashLog(type, detail) {
+    try {
+        const mem = process.memoryUsage();
+        const mb = (n) => Math.round(n / 1024 / 1024) + 'MB';
+        const stack = detail && detail.stack ? '\n' + detail.stack : '';
+        const msg = detail instanceof Error ? detail.message : String(detail || '');
+        fs.appendFileSync(CRASH_LOG_FILE, `[${new Date().toISOString()}] ${type} rss=${mb(mem.rss)} heap=${mb(mem.heapUsed)}/${mb(mem.heapTotal)} ${msg}${stack}\n`);
+    } catch (e) {}
+}
+
 process.on('unhandledRejection', error => {
     console.error('Unhandled promise rejection:', error);
+    appendCrashLog('unhandledRejection', error);
 });
 
 // Jangan sampai error client (mis. gagal kirim pesan) mematikan proses
@@ -730,6 +747,7 @@ let wsReconnectAttempts = 0;
 process.on('uncaughtException', (err) => {
     const msg = String((err && err.message) || err);
     console.error('uncaughtException:', msg);
+    appendCrashLog('uncaughtException', err);
     const isWs = /websocket|handshake|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up/i.test(msg);
     // Bukan error WebSocket (bug di code) -> mati saja, biar keepalive restart.
     if (!isWs) { process.exit(1); return; }
@@ -1353,6 +1371,13 @@ client.once('clientReady', async () => {
     const markGatewayAlive = () => {
         try { fs.writeFileSync(__dirname + '/gateway-alive.json', JSON.stringify({ ts: Date.now(), status: client.ws.status, ping: client.ws.ping })); } catch {}
     };
+    // Catat boot + heartbeat terakhir proses sebelumnya ke crash.log
+    // sebelum gateway-alive.json ditimpa, biar lama mati-nya kelihatan.
+    try {
+        const prev = JSON.parse(fs.readFileSync(__dirname + '/gateway-alive.json', 'utf8'));
+        if (prev && prev.ts) appendCrashLog('boot', `prevHeartbeat=${new Date(prev.ts).toISOString()} gapSec=${Math.round((Date.now() - prev.ts) / 1000)} prevStatus=${prev.status}`);
+        else appendCrashLog('boot', 'no prev heartbeat');
+    } catch (e) { appendCrashLog('boot', 'no prev heartbeat'); }
     markGatewayAlive();
     setInterval(markGatewayAlive, 10000);
     client.user.setPresence({
