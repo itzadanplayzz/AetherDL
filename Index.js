@@ -1743,7 +1743,9 @@ async function handleMediaMessage(message) {
         }
         if (!sent) {
             // Bukan video (mis. postingan foto / carousel IG) — coba kirim fotonya.
-            const imgs = await ytdlpGetImages(targetUrl);
+            const imgs = /youtube\.com|youtu\.be/.test(targetUrl)
+                ? { success: false } // YouTube tidak punya postingan foto; thumbnail bukan hasil (2026-12-24)
+                : await ytdlpGetImages(targetUrl);
             if (imgs.success) {
                 const attachments = imgs.files.map((f, i) =>
                     new AttachmentBuilder(f, { name: `foto_${i + 1}.jpg` })
@@ -2148,7 +2150,9 @@ client.on('interactionCreate', async (interaction) => {
             }
             if (!sentVideo) {
                 // Bukan video (mis. postingan foto / carousel IG) — coba kirim fotonya.
-                const imgs = await ytdlpGetImages(targetUrl);
+                const imgs = /youtube\.com|youtu\.be/.test(targetUrl)
+                ? { success: false } // YouTube tidak punya postingan foto; thumbnail bukan hasil (2026-12-24)
+                : await ytdlpGetImages(targetUrl);
                 if (imgs.success) {
                     const attachments = imgs.files.map((f, i) =>
                         new AttachmentBuilder(f, { name: `foto_${i + 1}.jpg` })
