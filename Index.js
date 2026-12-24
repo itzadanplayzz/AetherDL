@@ -42,10 +42,12 @@ const jsRuntimeArgs = [
         ? ['--js-runtimes', `deno:${DENO}`]
         : ['--js-runtimes', `node:${process.execPath}`]),
     // IP Altare kena cek bot YouTube ("Sign in to confirm you're not a
-    // bot", log 2026-12-23 14:13) pada client default; client mweb
-    // masih ngasih format. default tetap pertama biar resolusi asli
-    // kepakai kalau tidak diblokir, mweb cuma fallback.
-    '--extractor-args', 'youtube:player_client=default,mweb',
+    // bot", log 2026-12-23 14:13) pada client default; mweb sempat
+    // ngasih format buat Shorts, tapi video biasa tetap kena blokir
+    // 2026-12-24 23:46 (403 + sign-in, crash.log). Client lain
+    // (android_vr/tv/ios) ditambah sebagai fallback berikutnya;
+    // default tetap pertama biar resolusi asli kepakai kalau lolos.
+    '--extractor-args', 'youtube:player_client=default,mweb,android_vr,tv,ios',
 ];
 
 // Situs yang boleh diproses bot (mencegah bot mendownload link web sembarangan)
@@ -1436,6 +1438,20 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
+    // Probe client YouTube sekali per boot (2026-12-24): IP Altare kena
+    // cek bot, jadi catat client mana yang masih lolos ke crash.log
+    // tanpa harus nunggu user tes satu-satu. Jalan di background.
+    (async () => {
+        for (const pc of ['mweb', 'android_vr', 'tv', 'ios', 'android', 'web_safari']) {
+            try {
+                const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
+                    '--js-runtimes', `node:${process.execPath}`,
+                    '--extractor-args', `youtube:player_client=${pc}`,
+                    '-f', 'bestaudio', '--get-url', 'https://youtu.be/k1EsFvN6y4s'], 45000);
+                appendCrashLog('ytProbe', `client=${pc} ${!r.err && r.stdout.trim() ? 'OK' : 'FAIL ' + (r.stderr || '').slice(-220).replace(/\n/g, ' ')}`);
+            } catch (e) { appendCrashLog('ytProbe', `client=${pc} FAIL ${e.message}`); }
+        }
+    })().catch(() => {});
 });
 
 // --- FITUR AUTO-DETECT LINK DARI CHAT ---
