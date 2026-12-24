@@ -142,10 +142,38 @@ function getPlatformInfo(url) {
     return { name: 'Video', logo: fav('discord.com'), color: 0x5865F2 };
 }
 
-// Embed header hasil: logo + nama platform di atas, link ORI di deskripsi.
+// Link ORI versi bersih: buang parameter tracking/share yang bikin URL
+// TikTok dll panjang banget (2026-12-24, request ir). Path-nya tetap
+// postingan yang sama; YouTube/Facebook watch tetap bawa id videonya.
+function canonicalMediaUrl(raw) {
+    try {
+        const u = new URL(raw);
+        const host = u.hostname.replace(/^www\./, '');
+        if (host.includes('youtube.com')) {
+            const v = u.searchParams.get('v');
+            if (v) return `https://www.youtube.com/watch?v=${v}`;
+        }
+        if (host.includes('facebook.com') && u.pathname.startsWith('/watch')) {
+            const v = u.searchParams.get('v');
+            if (v) return `https://www.facebook.com/watch/?v=${v}`;
+        }
+        return u.origin + u.pathname;
+    } catch (e) { return raw; }
+}
+
+// Tampilan pendek tapi tetap klik ke link ORI: masked link Discord.
+function shortOriginalLink(raw) {
+    return `[Original link](${canonicalMediaUrl(raw)})`;
+}
+
+// Embed header hasil: logo + nama platform di atas, link ORI di deskripsi
+// dalam bentuk masked link pendek (bukan URL mentah yang panjang).
 function platformEmbed(targetUrl, description) {
     const p = getPlatformInfo(targetUrl);
-    return { author: { name: p.name, icon_url: p.logo }, description, color: p.color };
+    let desc = String(description || '');
+    desc = desc.split(`<${targetUrl}>`).join(shortOriginalLink(targetUrl));
+    if (desc === targetUrl) desc = shortOriginalLink(targetUrl);
+    return { author: { name: p.name, icon_url: p.logo }, description: desc, color: p.color };
 }
 
 // Cek URL video SEBELUM di-attach — tapi JANGAN download videonya di bot:
@@ -1491,7 +1519,7 @@ async function handleMediaMessage(message) {
     let anySent = false;
     for (let i = 0; i < targetUrls.length; i++) {
     const targetUrl = targetUrls[i];
-    const captionText = `<${targetUrl}>`;
+    const captionText = shortOriginalLink(targetUrl);
     // Tiap link: pulsa "typing" sekali di awal prosesnya (timer interval
     // di atas bisa sudah berhenti setelah link sebelumnya selesai).
     message.channel.sendTyping().catch(() => {});
@@ -1665,7 +1693,7 @@ async function catchUpMissedLinks() {
                     // Jawaban bot berupa embed (URL ada di deskripsi embed,
                     // bukan di content pesan) — cek keduanya supaya pesan
                     // yang sudah terjawab tidak diproses ulang jadi dobel.
-                    const answered = sorted.some((m) => m.author.id === client.user.id && m.createdTimestamp > msg.createdTimestamp && (m.content.includes(targetUrl) || (m.embeds || []).some((e) => (e.description || '').includes(targetUrl))));
+                    const answered = sorted.some((m) => m.author.id === client.user.id && m.createdTimestamp > msg.createdTimestamp && (m.content.includes(targetUrl) || m.content.includes(canonicalMediaUrl(targetUrl)) || (m.embeds || []).some((e) => (e.description || '').includes(targetUrl) || (e.description || '').includes(canonicalMediaUrl(targetUrl)))));
                     if (answered) {
                         // Sudah dijawab bot tapi pesan aslinya masih ada —
                         // hapus saja, jangan diproses ulang.
@@ -1733,7 +1761,7 @@ client.on('interactionCreate', async (interaction) => {
     const rawLink = interaction.options.getString('link') || '';
     const tagIds = [...new Set([...rawLink.matchAll(/<@!?(\d+)>/g)].map((m) => m[1]))];
     const targetUrl = (rawLink.match(/(https?:\/\/[^\s<>]+)/) || [])[1] || rawLink.trim();
-    const captionText = `<${targetUrl}>`;
+    const captionText = shortOriginalLink(targetUrl);
     try {
         fs.appendFileSync(path.join(__dirname, 'sender-log.jsonl'), JSON.stringify({
             ts: new Date().toISOString(), via: commandName,
