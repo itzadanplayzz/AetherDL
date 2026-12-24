@@ -614,7 +614,7 @@ async function processTikwmQueue() {
                     const dlUrl = result.url || item.url;
                     const row = safeLinkRow('View / Download MP3', dlUrl, item.url);
                     if (result.file) {
-                        const attachment = new AttachmentBuilder(result.file, { name: 'audio.mp3' });
+                        const attachment = new AttachmentBuilder(result.file, { name: result.fileName || 'audio.mp3' });
                         await channel.send({ content: `${mention}Here's your queued TikTok audio:`, embeds: [platformEmbed(item.url, item.url)], files: [attachment], components: row ? [row] : [] });
                         if (result.tempDir) fs.rmSync(result.tempDir, { recursive: true, force: true });
                     } else {
@@ -1069,15 +1069,32 @@ function ytdlpHasVideoFormat(url) {
     });
 }
 
-function ytdlpGetAudio(url, outPath) {
+function ytdlpRun(args, timeout = 120000) {
     return new Promise((resolve) => {
-        execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings',
-            ...jsRuntimeArgs, '-f', 'bestaudio', '-x', '--audio-format', 'mp3', '-o', outPath, url],
-            { timeout: 120000 },
-            (err) => {
-                resolve(!err && fs.existsSync(outPath));
-            });
+        execFile(YTDLP, args, { timeout, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
+            resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') });
+        });
     });
+}
+
+// Audio yt-dlp: coba convert mp3 dulu (butuh ffmpeg — di Altare belum
+// tentu ada, kasus mp3 YouTube gagal 2026-12-24 23:32 WIB). Kalau
+// convert gagal, download format audio aslinya (m4a/webm) tanpa
+// convert, tetap bisa diputar Discord. Stderr dicatat ke crash.log
+// biar penyebabnya kelihatan, tidak senyap seperti sebelumnya.
+async function ytdlpGetAudio(url, outPath) {
+    const base = ['--no-check-certificate', '--no-playlist', '--no-warnings', ...jsRuntimeArgs];
+    const mp3 = await ytdlpRun([...base, '-f', 'bestaudio', '-x', '--audio-format', 'mp3', '-o', outPath, url]);
+    if (!mp3.err && fs.existsSync(outPath)) return { file: outPath, name: 'audio.mp3' };
+    appendCrashLog('ytdlpAudioMp3Fail', (mp3.stderr || mp3.stdout).slice(-500));
+    const outDir = path.dirname(outPath);
+    const native = await ytdlpRun([...base, '-f', 'bestaudio[ext=m4a]/bestaudio', '-o', path.join(outDir, 'audio.%(ext)s'), url]);
+    if (!native.err) {
+        const found = fs.readdirSync(outDir).find((f) => f.startsWith('audio.') && !f.endsWith('.part'));
+        if (found) return { file: path.join(outDir, found), name: found };
+    }
+    appendCrashLog('ytdlpAudioNativeFail', (native.stderr || native.stdout).slice(-500));
+    return null;
 }
 
 
@@ -1137,8 +1154,8 @@ async function getMultiMedia(url, isAudioOnly = false) {
             const tmpDir = path.join(__dirname, `temp_audio_${Date.now()}`);
             fs.mkdirSync(tmpDir, { recursive: true });
             const outPath = path.join(tmpDir, 'audio.mp3');
-            const ok = await ytdlpGetAudio(url, outPath);
-            if (ok) return { success: true, file: outPath, tempDir: tmpDir };
+            const audio = await ytdlpGetAudio(url, outPath);
+            if (audio) return { success: true, file: audio.file, fileName: audio.name, tempDir: tmpDir };
             fs.rmSync(tmpDir, { recursive: true, force: true });
             return { success: false };
         }
@@ -1554,7 +1571,7 @@ async function handleMediaMessage(message) {
             const row = safeLinkRow('View / Download MP3', dlUrl, targetUrl);
             try {
                 const attachment = result.file
-                    ? new AttachmentBuilder(result.file, { name: 'audio.mp3' })
+                    ? new AttachmentBuilder(result.file, { name: result.fileName || 'audio.mp3' })
                     : new AttachmentBuilder(result.url, { name: `${isTikTok ? (result.title || 'audio') : 'audio'}.mp3` });
                 await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: [attachment], components: row ? [row] : [] });
                 sent = true;
@@ -1892,7 +1909,7 @@ client.on('interactionCreate', async (interaction) => {
             try {
                 if (result.file) {
                     // Audio dari yt-dlp: file mp3 lokal, hapus folder temp sesudah kirim
-                    const attachment = new AttachmentBuilder(result.file, { name: 'audio.mp3' });
+                    const attachment = new AttachmentBuilder(result.file, { name: result.fileName || 'audio.mp3' });
                     await sendTagged({ embeds: [platformEmbed(targetUrl, captionText)], files: [attachment], components: row ? [row] : [] });
                     await interaction.deleteReply();
                     if (result.tempDir) fs.rmSync(result.tempDir, { recursive: true, force: true });
