@@ -1121,7 +1121,7 @@ async function ytdlpRun(args, timeout = 120000) {
 // convert, tetap bisa diputar Discord. Stderr dicatat ke crash.log
 // biar penyebabnya kelihatan, tidak senyap seperti sebelumnya.
 async function ytdlpGetAudio(url, outPath) {
-    const base = ['--no-check-certificate', '--no-playlist', '--no-warnings', ...jsRuntimeArgs];
+    const base = ['--no-check-certificate', '--no-playlist', ...jsRuntimeArgs];
     const mp3 = await ytdlpRun([...base, '-f', 'bestaudio', '-x', '--audio-format', 'mp3', '-o', outPath, url]);
     if (!mp3.err && fs.existsSync(outPath)) return { file: outPath, name: 'audio.mp3' };
     appendCrashLog('ytdlpAudioMp3Fail', (mp3.stderr || mp3.stdout).slice(-500));
@@ -1331,7 +1331,7 @@ async function ytdlpGetVideoMerged(url, height, maxBytes = MAX_ATTACH_BYTES) {
     // 1) Cek ukuran dulu via -j (tanpa download) — jangan download video
     // panjang yang hasilnya pasti di atas batas.
     const estSize = await new Promise((resolve) => {
-        execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings', ...jsRuntimeArgs, '-f', fmt, '-S', 'res,fps,ext:mp4:m4a', '-j', '--skip-download', url], { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }, (err, stdout) => {
+        execFile(YTDLP, ['--no-check-certificate', '--no-playlist', ...jsRuntimeArgs, '-f', fmt, '-S', 'res,fps,ext:mp4:m4a', '-j', '--skip-download', url], { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }, (err, stdout) => {
             if (err) return resolve(null);
             try {
                 const d = JSON.parse(stdout);
@@ -1348,7 +1348,7 @@ async function ytdlpGetVideoMerged(url, height, maxBytes = MAX_ATTACH_BYTES) {
     fs.mkdirSync(tmpDir, { recursive: true });
     const outPath = path.join(tmpDir, 'video.mp4');
     const ok = await new Promise((resolve) => {
-        execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings', ...jsRuntimeArgs, '-f', fmt, '-S', 'res,fps,ext:mp4:m4a', '--merge-output-format', 'mp4', '--max-filesize', `${maxMB}M`, '-o', outPath, url], { timeout: maxBytes > MAX_ATTACH_BYTES ? 600000 : 300000 }, (err) => {
+        execFile(YTDLP, ['--no-check-certificate', '--no-playlist', ...jsRuntimeArgs, '-f', fmt, '-S', 'res,fps,ext:mp4:m4a', '--merge-output-format', 'mp4', '--max-filesize', `${maxMB}M`, '-o', outPath, url], { timeout: maxBytes > MAX_ATTACH_BYTES ? 600000 : 300000 }, (err) => {
             resolve(!err && fs.existsSync(outPath));
         });
     });
@@ -1385,7 +1385,7 @@ async function ytdlpDownloadLocal(url) {
         let okDl = false;
         for (let attempt = 1; attempt <= 2 && !okDl; attempt++) {
             okDl = await new Promise((resolve) => {
-                execFile(YTDLP, ['--no-check-certificate', '--no-playlist', '--no-warnings', ...jsRuntimeArgs, '-f', fmt, '-S', 'res,fps,ext:mp4:m4a', '--merge-output-format', 'mp4', '--max-filesize', `${maxMB}M`, '-o', outPath, url], { timeout: 600000, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
+                execFile(YTDLP, ['--no-check-certificate', '--no-playlist', ...jsRuntimeArgs, '-f', fmt, '-S', 'res,fps,ext:mp4:m4a', '--merge-output-format', 'mp4', '--max-filesize', `${maxMB}M`, '-o', outPath, url], { timeout: 600000, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
                     if (err) {
                         const tail = String(stderr || '').trim().split('\n').slice(-3).join(' | ');
                         console.error(`ytdlpDownloadLocal gagal (percobaan ${attempt}/2):`, url, '|', tail || err.message);
