@@ -1454,16 +1454,24 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot (2026-12-25): jalur produksi
-    // persis (client list + cookies + plugin PO token) buat video
-    // yang gagal kemarin, hasil OK/FAIL dicatat ke crash.log.
+    // Probe YouTube sekali per boot (2026-12-25): PO token kegenerate
+    // (pot.log) tapi format tetap kosong di jalur produksi. Probe
+    // variasi client x cookies biar ketahuan kombinasi yang lolos.
     (async () => {
-        try {
-            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
-                ...jsRuntimeArgs, '-f', 'bestaudio/best', '--get-url',
-                'https://youtu.be/k1EsFvN6y4s'], 90000);
-            appendCrashLog('ytProdProbe', `${!r.err && r.stdout.trim() ? 'OK' : 'FAIL'} err=${r.stderr.slice(-300).replace(/\n/g, ' ')}`);
-        } catch (e) { appendCrashLog('ytProdProbe', `FAIL ${e.message}`); }
+        const base = ['--no-check-certificate', '--no-playlist', '--no-warnings',
+            '--js-runtimes', `node:${process.execPath}`,
+            '--plugin-dirs', path.join(__dirname, 'plugins'),
+            '--extractor-args', 'youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416'];
+        const cookies = fs.existsSync(path.join(__dirname, 'cookies.txt'))
+            ? ['--cookies', path.join(__dirname, 'cookies.txt')] : [];
+        for (const [pc, ck] of [['mweb', cookies], ['mweb', []], ['default', []], ['default,mweb', []]]) {
+            try {
+                const r = await ytdlpRun([...base, ...ck,
+                    '--extractor-args', `youtube:player_client=${pc}`,
+                    '-f', 'bestaudio/best', '--get-url', 'https://youtu.be/k1EsFvN6y4s'], 90000);
+                appendCrashLog('ytPotProbe', `client=${pc} cookies=${ck.length ? 'y' : 'n'} ${!r.err && r.stdout.trim() ? 'OK' : 'FAIL'} err=${r.stderr.slice(-220).replace(/\n/g, ' ')}`);
+            } catch (e) { appendCrashLog('ytPotProbe', `client=${pc} FAIL ${e.message}`); }
+        }
     })().catch(() => {});
 });
 
