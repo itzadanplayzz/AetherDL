@@ -1454,22 +1454,23 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot (2026-12-25): download audio
-    // jalur produksi persis. Matriks sebelumnya: mweb tunggal +
-    // cookies download OK 17,7MB, daftar client gagal format,
-    // tanpa cookies kena 403. Client produksi sekarang mweb saja.
+    // Probe YouTube sekali per boot (2026-12-25): jalur produksi
+    // persis diulang 3x, cek apakah PO token kadang ditolak
+    // (matriks mweb+cookies pernah OK 17,7MB, produksi FAIL 2x).
     (async () => {
         await new Promise(r => setTimeout(r, 20000));
-        const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
-        try {
-            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
-                ...jsRuntimeArgs, '-f', 'bestaudio/best', '-o', out,
-                'https://youtu.be/k1EsFvN6y4s'], 180000);
-            const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
-            const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
-            appendCrashLog('ytProdProbe', `${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} err=${r.stderr.slice(-220).replace(/\n/g, ' ')}`);
-            if (f) fs.unlinkSync(path.join(__dirname, f));
-        } catch (e) { appendCrashLog('ytProdProbe', `FAIL ${e.message}`); }
+        for (let i = 1; i <= 3; i++) {
+            const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
+            try {
+                const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
+                    ...jsRuntimeArgs, '-f', 'bestaudio/best', '-o', out,
+                    'https://youtu.be/k1EsFvN6y4s'], 180000);
+                const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
+                const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
+                appendCrashLog('ytProdProbe', `try=${i} ${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} err=${r.stderr.slice(-200).replace(/\n/g, ' ')}`);
+                if (f) fs.unlinkSync(path.join(__dirname, f));
+            } catch (e) { appendCrashLog('ytProdProbe', `try=${i} FAIL ${e.message}`); }
+        }
     })().catch(() => {});
 });
 
