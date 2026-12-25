@@ -1461,20 +1461,19 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot (2026-12-25): download audio
-    // jalur produksi persis, termasuk remote-components ejs.
+    // Probe YouTube sekali per boot (2026-12-25): verbose simulate
+    // jalur produksi, saring baris solver/pot/format ke crash.log.
     (async () => {
         await new Promise(r => setTimeout(r, 20000));
-        const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
         try {
-            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
-                ...jsRuntimeArgs, '-f', 'bestaudio/best', '-o', out,
-                'https://youtu.be/k1EsFvN6y4s'], 180000);
-            const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
-            const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
-            appendCrashLog('ytProdProbe', `${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} err=${r.stderr.slice(-220).replace(/\n/g, ' ')}`);
-            if (f) fs.unlinkSync(path.join(__dirname, f));
-        } catch (e) { appendCrashLog('ytProdProbe', `FAIL ${e.message}`); }
+            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist',
+                ...jsRuntimeArgs, '-v', '--simulate', '-f', 'bestaudio/best',
+                'https://youtu.be/k1EsFvN6y4s'], 120000);
+            const lines = (r.stdout + '\n' + r.stderr).split('\n')
+                .filter(l => /ejs|challenge|solver|runtime|pot|format|ERROR|WARNING/i.test(l))
+                .map(l => l.replace(/po_?token=[^\s&]+/gi, 'po_token=<redacted>').slice(0, 200));
+            appendCrashLog('ytVerboseProbe', lines.slice(-16).join(' | '));
+        } catch (e) { appendCrashLog('ytVerboseProbe', `FAIL ${e.message}`); }
     })().catch(() => {});
 });
 
