@@ -1474,19 +1474,30 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot: download bestaudio jalur produksi.
+    // Probe YouTube sekali per boot (2026-12-25): kombinasi
+    // client x cookies download bestaudio, tanpa retry.
     (async () => {
         await new Promise(r => setTimeout(r, 20000));
-        const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
-        try {
-            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
-                ...jsRuntimeArgs, '-f', 'bestaudio/best', '-o', out,
-                'https://youtu.be/k1EsFvN6y4s'], 180000);
-            const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
-            const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
-            appendCrashLog('ytProbe', `${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} err=${r.stderr.slice(-160).replace(/\n/g, ' ')}`);
-            if (f) fs.unlinkSync(path.join(__dirname, f));
-        } catch (e) { appendCrashLog('ytProbe', `FAIL ${e.message}`); }
+        const base = ['--js-runtimes', `node:${process.execPath}`,
+            '--plugin-dirs', path.join(__dirname, 'plugins'),
+            '--extractor-args', 'youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416',
+            '--remote-components', 'ejs:github'];
+        for (const client of ['default', 'mweb']) {
+            for (const cookies of [true, false]) {
+                const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
+                try {
+                    const r = await ytdlpRunOnce(['--no-check-certificate', '--no-playlist',
+                        ...base, '--extractor-args', `youtube:player_client=${client}`,
+                        ...(cookies ? ['--cookies', path.join(__dirname, 'cookies.txt')] : []),
+                        '-f', 'bestaudio/best', '-o', out,
+                        'https://youtu.be/k1EsFvN6y4s'], 180000);
+                    const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
+                    const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
+                    appendCrashLog('ytComboProbe', `${client} cookies=${cookies ? 1 : 0} ${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size}`);
+                    if (f) fs.unlinkSync(path.join(__dirname, f));
+                } catch (e) { appendCrashLog('ytComboProbe', `${client} cookies=${cookies ? 1 : 0} FAIL ${e.message}`); }
+            }
+        }
     })().catch(() => {});
 });
 
