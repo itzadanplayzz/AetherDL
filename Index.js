@@ -1094,12 +1094,25 @@ function ytdlpHasVideoFormat(url) {
     });
 }
 
-function ytdlpRun(args, timeout = 120000) {
+function ytdlpRunOnce(args, timeout) {
     return new Promise((resolve) => {
         execFile(YTDLP, args, { timeout, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
             resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') });
         });
     });
+}
+
+// YouTube di Altare suksesnya acak (2026-12-25: client default
+// kadang OK kadang format unavailable). Retry sampai 3x khusus
+// error itu, jeda 2 detik.
+async function ytdlpRun(args, timeout = 120000) {
+    let r = await ytdlpRunOnce(args, timeout);
+    const isYt = args.some(a => /youtube\.com|youtu\.be/.test(a));
+    for (let i = 0; isYt && r.err && /Requested format is not available/.test(r.stderr) && i < 2; i++) {
+        await new Promise(res => setTimeout(res, 2000));
+        r = await ytdlpRunOnce(args, timeout);
+    }
+    return r;
 }
 
 // Audio yt-dlp: coba convert mp3 dulu (butuh ffmpeg — di Altare belum
