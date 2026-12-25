@@ -1458,6 +1458,7 @@ client.once('clientReady', async () => {
     // beneran lewat jalur produksi persis (jsRuntimeArgs), catat
     // ukuran file hasil ke crash.log, lalu hapus file probe.
     (async () => {
+        await new Promise(r => setTimeout(r, 45000));
         const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
         try {
             const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
