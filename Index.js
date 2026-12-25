@@ -1457,23 +1457,19 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot (2026-12-25): jalur produksi
-    // persis diulang 3x, cek apakah PO token kadang ditolak
-    // (matriks mweb+cookies pernah OK 17,7MB, produksi FAIL 2x).
+    // Probe YouTube sekali per boot (2026-12-25): verbose simulate
+    // jalur produksi, saring baris pot/plugin/format ke crash.log.
     (async () => {
         await new Promise(r => setTimeout(r, 20000));
-        for (let i = 1; i <= 3; i++) {
-            const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
-            try {
-                const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
-                    ...jsRuntimeArgs, '-f', 'bestaudio/best', '-o', out,
-                    'https://youtu.be/k1EsFvN6y4s'], 180000);
-                const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
-                const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
-                appendCrashLog('ytProdProbe', `try=${i} ${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} err=${r.stderr.slice(-200).replace(/\n/g, ' ')}`);
-                if (f) fs.unlinkSync(path.join(__dirname, f));
-            } catch (e) { appendCrashLog('ytProdProbe', `try=${i} FAIL ${e.message}`); }
-        }
+        try {
+            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist',
+                ...jsRuntimeArgs, '-v', '--simulate', '-f', 'bestaudio/best',
+                'https://youtu.be/k1EsFvN6y4s'], 120000);
+            const lines = (r.stdout + '\n' + r.stderr).split('\n')
+                .filter(l => /pot|plugin|format|ERROR|WARNING/i.test(l))
+                .map(l => l.replace(/po_?token=[^\s&]+/gi, 'po_token=<redacted>').slice(0, 220));
+            appendCrashLog('ytVerboseProbe', lines.slice(-14).join(' | '));
+        } catch (e) { appendCrashLog('ytVerboseProbe', `FAIL ${e.message}`); }
     })().catch(() => {});
 });
 
