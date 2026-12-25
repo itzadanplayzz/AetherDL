@@ -61,6 +61,10 @@ const jsRuntimeArgs = [
            '--extractor-args', 'youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416']
         : []),
     '--extractor-args', 'youtube:player_client=mweb',
+    // n challenge solver (yt-dlp-ejs) tidak ada di Altare: verbose
+    // probe 2026-12-25 17:00 "n challenge solving failed, only
+    // images available". Izinkan yt-dlp ambil solver dari GitHub.
+    '--remote-components', 'ejs:github',
     // Cookies akun cadangan buat lolos cek bot YouTube di IP Altare
     // (keputusan ir 2026-12-24). File cookies.txt di root app, TIDAK
     // di-commit ke GitHub. Kalau file tidak ada, argumen tidak dipakai.
@@ -1457,19 +1461,20 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot (2026-12-25): verbose simulate
-    // jalur produksi, saring baris pot/plugin/format ke crash.log.
+    // Probe YouTube sekali per boot (2026-12-25): download audio
+    // jalur produksi persis, termasuk remote-components ejs.
     (async () => {
         await new Promise(r => setTimeout(r, 20000));
+        const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
         try {
-            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist',
-                ...jsRuntimeArgs, '-v', '--simulate', '-f', 'bestaudio/best',
-                'https://youtu.be/k1EsFvN6y4s'], 120000);
-            const lines = (r.stdout + '\n' + r.stderr).split('\n')
-                .filter(l => /pot|plugin|format|ERROR|WARNING/i.test(l))
-                .map(l => l.replace(/po_?token=[^\s&]+/gi, 'po_token=<redacted>').slice(0, 220));
-            appendCrashLog('ytVerboseProbe', lines.slice(-14).join(' | '));
-        } catch (e) { appendCrashLog('ytVerboseProbe', `FAIL ${e.message}`); }
+            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
+                ...jsRuntimeArgs, '-f', 'bestaudio/best', '-o', out,
+                'https://youtu.be/k1EsFvN6y4s'], 180000);
+            const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
+            const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
+            appendCrashLog('ytProdProbe', `${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} err=${r.stderr.slice(-220).replace(/\n/g, ' ')}`);
+            if (f) fs.unlinkSync(path.join(__dirname, f));
+        } catch (e) { appendCrashLog('ytProdProbe', `FAIL ${e.message}`); }
     })().catch(() => {});
 });
 
