@@ -47,17 +47,20 @@ const jsRuntimeArgs = [
     // 2026-12-24 23:46 (403 + sign-in, crash.log). Client lain
     // (android_vr/tv/ios) ditambah sebagai fallback berikutnya;
     // default tetap pertama biar resolusi asli kepakai kalau lolos.
-    '--extractor-args', 'youtube:player_client=mweb',
     // PO token provider bgutil jalan lokal di app ini (folder pot/,
     // port 4416, keputusan ir 2026-12-25): tanpa PO token format
     // YouTube kosong semua di IP Altare walau cookies diterima.
-    // Plugin yt-dlp ada di plugins/bgutil-plugin.zip. Client tv
-    // dibuang dari daftar: error "page needs to be reloaded" dari tv
-    // menggagalkan seluruh ekstraksi (probe 2026-12-25 11:38).
+    // Plugin yt-dlp ada di plugins/bgutil-plugin.zip. Urutan penting:
+    // extractor-args bgutil dulu, youtube player_client terakhir,
+    // karena yang terakhir yang kepakai (probe matriks 2026-12-25
+    // 16:35 urutan ini download OK, urutan kebalik FAIL terus).
+    // Client mweb tunggal: daftar client gagal download, tv error
+    // "page needs to be reloaded" ngeracunin ekstraksi.
     ...(fs.existsSync(path.join(__dirname, 'plugins'))
         ? ['--plugin-dirs', path.join(__dirname, 'plugins'),
            '--extractor-args', 'youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416']
         : []),
+    '--extractor-args', 'youtube:player_client=mweb',
     // Cookies akun cadangan buat lolos cek bot YouTube di IP Altare
     // (keputusan ir 2026-12-24). File cookies.txt di root app, TIDAK
     // di-commit ke GitHub. Kalau file tidak ada, argumen tidak dipakai.
