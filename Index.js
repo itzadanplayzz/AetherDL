@@ -1445,22 +1445,23 @@ client.once('clientReady', async () => {
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
     // Probe YouTube sekali per boot (2026-12-24/25): IP Altare kena cek
-    // bot; dengan cookies akun cadangan cek bot lolos tapi format audio
-    // tidak tersedia. Catat format yang benar-benar dikasih client
-    // default/mweb ke crash.log biar selector-nya bisa disesuaikan.
+    // bot; dengan cookies akun cadangan cek bot lolos tapi format tidak
+    // tersedia dan -F kosong tanpa error. Catat stdout/stderr mentah
+    // jalur produksi persis (client list yang sama) ke crash.log.
     (async () => {
         const cookieArgs = fs.existsSync(path.join(__dirname, 'cookies.txt'))
             ? ['--cookies', path.join(__dirname, 'cookies.txt')] : [];
-        for (const pc of ['default', 'mweb']) {
-            try {
-                const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
-                    ...cookieArgs, '--js-runtimes', `node:${process.execPath}`,
-                    '--extractor-args', `youtube:player_client=${pc}`,
-                    '-F', 'https://youtu.be/k1EsFvN6y4s'], 60000);
-                const ids = (r.stdout.match(/^\S+\s+(?:mp4|webm|m4a)\s/gm) || []).map((x) => x.trim()).join(',');
-                appendCrashLog('ytFormats', `client=${pc} ids=${ids || '-'} err=${(r.stderr || '').slice(-200).replace(/\n/g, ' ')}`);
-            } catch (e) { appendCrashLog('ytFormats', `client=${pc} FAIL ${e.message}`); }
-        }
+        const prod = ['--no-check-certificate', '--no-playlist', '--no-warnings',
+            ...cookieArgs, '--js-runtimes', `node:${process.execPath}`,
+            '--extractor-args', 'youtube:player_client=default,mweb,android_vr,tv,ios'];
+        try {
+            const r = await ytdlpRun([...prod, '-F', 'https://youtu.be/k1EsFvN6y4s'], 60000);
+            appendCrashLog('ytFormatsRaw', `out=${r.stdout.slice(-700).replace(/\n/g, ' | ')} err=${r.stderr.slice(-300).replace(/\n/g, ' ')}`);
+        } catch (e) { appendCrashLog('ytFormatsRaw', `FAIL ${e.message}`); }
+        try {
+            const r = await ytdlpRun([...prod, '-f', 'bestaudio', '--get-url', 'https://youtu.be/k1EsFvN6y4s'], 60000);
+            appendCrashLog('ytAudioProbe', `${!r.err && r.stdout.trim() ? 'OK' : 'FAIL'} err=${r.stderr.slice(-300).replace(/\n/g, ' ')}`);
+        } catch (e) { appendCrashLog('ytAudioProbe', `FAIL ${e.message}`); }
     })().catch(() => {});
 });
 
