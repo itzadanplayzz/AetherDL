@@ -1461,21 +1461,27 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot (2026-12-25): runtime node OK
-    // di simulate. Tes download produksi persis + mp3 path.
+    // Probe YouTube sekali per boot (2026-12-25): simulate -v OK,
+    // download --no-warnings FAIL. Bedah flag dalam sekali jalan.
     (async () => {
         await new Promise(r => setTimeout(r, 20000));
-        for (const [name, fmt] of [['bestaudio', 'bestaudio/best'], ['bestvideo', 'bv*+ba/b']]) {
+        const cases = [
+            ['simulate nowarn', ['--no-warnings', '--simulate']],
+            ['download verbose', ['-v']],
+            ['download plain', []],
+        ];
+        for (const [name, extra] of cases) {
             const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
             try {
-                const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
-                    ...jsRuntimeArgs, '-f', fmt, '-o', out,
+                const r = await ytdlpRun(['--no-check-certificate', '--no-playlist',
+                    ...jsRuntimeArgs, ...extra, '-f', 'bestaudio/best', '-o', out,
                     'https://youtu.be/k1EsFvN6y4s'], 180000);
                 const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
                 const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
-                appendCrashLog('ytProdProbe', `${name} ${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} err=${r.stderr.slice(-200).replace(/\n/g, ' ')}`);
+                const warn = (r.stdout + r.stderr).split('\n').filter(l => /challenge|Only images|ERROR/i.test(l)).map(l => l.slice(0, 140));
+                appendCrashLog('ytFlagProbe', `${name} ${!r.err && (size > 10000 || name.startsWith('simulate')) ? 'OK' : 'FAIL'} size=${size} ${warn.slice(-3).join(' | ')}`);
                 if (f) fs.unlinkSync(path.join(__dirname, f));
-            } catch (e) { appendCrashLog('ytProdProbe', `${name} FAIL ${e.message}`); }
+            } catch (e) { appendCrashLog('ytFlagProbe', `${name} FAIL ${e.message}`); }
         }
     })().catch(() => {});
 });
