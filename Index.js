@@ -1454,21 +1454,31 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot (2026-12-25): download audio
-    // beneran lewat jalur produksi persis (jsRuntimeArgs), catat
-    // ukuran file hasil ke crash.log, lalu hapus file probe.
+    // Probe YouTube sekali per boot (2026-12-25): combo get-url
+    // lolos, download produksi gagal. Bedah: get-url vs download,
+    // client tunggal vs daftar, dengan/tanpa cookies.
     (async () => {
-        await new Promise(r => setTimeout(r, 45000));
-        const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
-        try {
-            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
-                ...jsRuntimeArgs, '-f', 'bestaudio/best', '-o', out,
-                'https://youtu.be/k1EsFvN6y4s'], 180000);
-            const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
-            const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
-            appendCrashLog('ytProdProbe', `${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} err=${r.stderr.slice(-220).replace(/\n/g, ' ')}`);
-            if (f) fs.unlinkSync(path.join(__dirname, f));
-        } catch (e) { appendCrashLog('ytProdProbe', `FAIL ${e.message}`); }
+        await new Promise(r => setTimeout(r, 20000));
+        const base = ['--no-check-certificate', '--no-playlist', '--no-warnings',
+            '--js-runtimes', `node:${process.execPath}`,
+            '--plugin-dirs', path.join(__dirname, 'plugins'),
+            '--extractor-args', 'youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416'];
+        const cookies = fs.existsSync(path.join(__dirname, 'cookies.txt'))
+            ? ['--cookies', path.join(__dirname, 'cookies.txt')] : [];
+        const cases = [
+            ['list+cookies geturl', [...base, ...cookies, '--extractor-args', 'youtube:player_client=default,mweb', '-f', 'bestaudio/best', '--get-url']],
+            ['mweb+cookies download', [...base, ...cookies, '--extractor-args', 'youtube:player_client=mweb', '-f', 'bestaudio/best', '-o', path.join(__dirname, 'yt-probe-audio.%(ext)s')]],
+            ['list nocookies download', [...base, '--extractor-args', 'youtube:player_client=default,mweb', '-f', 'bestaudio/best', '-o', path.join(__dirname, 'yt-probe-audio.%(ext)s')]],
+        ];
+        for (const [name, args] of cases) {
+            try {
+                const r = await ytdlpRun([...args, 'https://youtu.be/k1EsFvN6y4s'], 120000);
+                const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
+                const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
+                appendCrashLog('ytMatrixProbe', `${name} ${!r.err && (r.stdout.trim() || size > 10000) ? 'OK' : 'FAIL'} size=${size} err=${r.stderr.slice(-200).replace(/\n/g, ' ')}`);
+                if (f) fs.unlinkSync(path.join(__dirname, f));
+            } catch (e) { appendCrashLog('ytMatrixProbe', `${name} FAIL ${e.message}`); }
+        }
     })().catch(() => {});
 });
 
