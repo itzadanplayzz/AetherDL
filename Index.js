@@ -1461,19 +1461,29 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot (2026-12-25): verbose simulate
-    // jalur produksi, saring baris solver/pot/format ke crash.log.
+    // Probe YouTube sekali per boot (2026-12-25): JS Challenge
+    // Provider node unavailable di Altare walau --js-runtimes
+    // node:process.execPath. Tes variasi runtime dalam sekali jalan.
     (async () => {
         await new Promise(r => setTimeout(r, 20000));
-        try {
-            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist',
-                ...jsRuntimeArgs, '-v', '--simulate', '-f', 'bestaudio/best',
-                'https://youtu.be/k1EsFvN6y4s'], 120000);
-            const lines = (r.stdout + '\n' + r.stderr).split('\n')
-                .filter(l => /ejs|challenge|solver|runtime|pot|format|ERROR|WARNING/i.test(l))
-                .map(l => l.replace(/po_?token=[^\s&]+/gi, 'po_token=<redacted>').slice(0, 200));
-            appendCrashLog('ytVerboseProbe', lines.slice(-16).join(' | '));
-        } catch (e) { appendCrashLog('ytVerboseProbe', `FAIL ${e.message}`); }
+        appendCrashLog('ytRuntimeProbe', `execPath=${process.execPath} version=${process.version}`);
+        const rest = ['--plugin-dirs', path.join(__dirname, 'plugins'),
+            '--extractor-args', 'youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416',
+            '--extractor-args', 'youtube:player_client=mweb',
+            '--remote-components', 'ejs:github',
+            ...(fs.existsSync(path.join(__dirname, 'cookies.txt'))
+                ? ['--cookies', path.join(__dirname, 'cookies.txt')] : [])];
+        for (const rt of [`node:${process.execPath}`, 'node', 'deno']) {
+            try {
+                const r = await ytdlpRun(['--no-check-certificate', '--no-playlist',
+                    '--js-runtimes', rt, ...rest, '-v', '--simulate', '-f', 'bestaudio/best',
+                    'https://youtu.be/k1EsFvN6y4s'], 120000);
+                const lines = (r.stdout + '\n' + r.stderr).split('\n')
+                    .filter(l => /JS runtimes|jsc|challenge solving|Only images|ERROR/i.test(l))
+                    .map(l => l.slice(0, 180));
+                appendCrashLog('ytRuntimeProbe', `rt=${rt} ${!r.err ? 'OK' : 'FAIL'} ${lines.slice(-5).join(' | ')}`);
+            } catch (e) { appendCrashLog('ytRuntimeProbe', `rt=${rt} FAIL ${e.message}`); }
+        }
     })().catch(() => {});
 });
 
