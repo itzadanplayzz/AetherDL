@@ -1444,21 +1444,25 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot (2026-12-25): client tv di daftar
-    // produksi melempar "The page needs to be reloaded" dan menggagalkan
-    // seluruh ekstraksi. Probe client satu-satu dengan cookies, catat
-    // mana yang benar-benar ngasih format audio.
+    // Probe YouTube sekali per boot (2026-12-25): semua client dengan
+    // cookies formatnya kosong (butuh PO token), kecuali web_safari
+    // yang format HLS-nya tidak butuh PO token tapi selector bestaudio
+    // tidak kena. Probe web_safari dengan selector best + versi yt-dlp.
     (async () => {
         const cookieArgs = fs.existsSync(path.join(__dirname, 'cookies.txt'))
             ? ['--cookies', path.join(__dirname, 'cookies.txt')] : [];
-        for (const pc of ['default', 'web', 'web_embedded', 'mweb', 'android_vr']) {
+        try {
+            const v = await ytdlpRun(['--version'], 30000);
+            appendCrashLog('ytVersion', v.stdout.trim());
+        } catch (e) {}
+        for (const [pc, fmt] of [['web_safari', 'best'], ['web_safari', 'best[height<=720]'], ['ios', 'best']]) {
             try {
                 const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
                     ...cookieArgs, '--js-runtimes', `node:${process.execPath}`,
                     '--extractor-args', `youtube:player_client=${pc}`,
-                    '-f', 'bestaudio/best', '--get-url', 'https://youtu.be/k1EsFvN6y4s'], 60000);
-                appendCrashLog('ytClientProbe', `client=${pc} ${!r.err && r.stdout.trim() ? 'OK' : 'FAIL'} err=${r.stderr.slice(-220).replace(/\n/g, ' ')}`);
-            } catch (e) { appendCrashLog('ytClientProbe', `client=${pc} FAIL ${e.message}`); }
+                    '-f', fmt, '--get-url', 'https://youtu.be/k1EsFvN6y4s'], 60000);
+                appendCrashLog('ytClientProbe', `client=${pc} fmt=${fmt} ${!r.err && r.stdout.trim() ? 'OK' : 'FAIL'} err=${r.stderr.slice(-220).replace(/\n/g, ' ')}`);
+            } catch (e) { appendCrashLog('ytClientProbe', `client=${pc} fmt=${fmt} FAIL ${e.message}`); }
         }
     })().catch(() => {});
 });
