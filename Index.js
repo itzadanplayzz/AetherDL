@@ -1444,24 +1444,22 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot (2026-12-24/25): IP Altare kena cek
-    // bot; dengan cookies akun cadangan cek bot lolos tapi format tidak
-    // tersedia dan -F kosong tanpa error. Catat stdout/stderr mentah
-    // jalur produksi persis (client list yang sama) ke crash.log.
+    // Probe YouTube sekali per boot (2026-12-25): client tv di daftar
+    // produksi melempar "The page needs to be reloaded" dan menggagalkan
+    // seluruh ekstraksi. Probe client satu-satu dengan cookies, catat
+    // mana yang benar-benar ngasih format audio.
     (async () => {
         const cookieArgs = fs.existsSync(path.join(__dirname, 'cookies.txt'))
             ? ['--cookies', path.join(__dirname, 'cookies.txt')] : [];
-        const prod = ['--no-check-certificate', '--no-playlist', '--no-warnings',
-            ...cookieArgs, '--js-runtimes', `node:${process.execPath}`,
-            '--extractor-args', 'youtube:player_client=default,mweb,android_vr,tv,ios'];
-        try {
-            const r = await ytdlpRun([...prod, '-F', 'https://youtu.be/k1EsFvN6y4s'], 60000);
-            appendCrashLog('ytFormatsRaw', `out=${r.stdout.slice(-700).replace(/\n/g, ' | ')} err=${r.stderr.slice(-300).replace(/\n/g, ' ')}`);
-        } catch (e) { appendCrashLog('ytFormatsRaw', `FAIL ${e.message}`); }
-        try {
-            const r = await ytdlpRun([...prod, '-f', 'bestaudio', '--get-url', 'https://youtu.be/k1EsFvN6y4s'], 60000);
-            appendCrashLog('ytAudioProbe', `${!r.err && r.stdout.trim() ? 'OK' : 'FAIL'} err=${r.stderr.slice(-300).replace(/\n/g, ' ')}`);
-        } catch (e) { appendCrashLog('ytAudioProbe', `FAIL ${e.message}`); }
+        for (const pc of ['default', 'web', 'web_embedded', 'mweb', 'android_vr']) {
+            try {
+                const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
+                    ...cookieArgs, '--js-runtimes', `node:${process.execPath}`,
+                    '--extractor-args', `youtube:player_client=${pc}`,
+                    '-f', 'bestaudio/best', '--get-url', 'https://youtu.be/k1EsFvN6y4s'], 60000);
+                appendCrashLog('ytClientProbe', `client=${pc} ${!r.err && r.stdout.trim() ? 'OK' : 'FAIL'} err=${r.stderr.slice(-220).replace(/\n/g, ' ')}`);
+            } catch (e) { appendCrashLog('ytClientProbe', `client=${pc} FAIL ${e.message}`); }
+        }
     })().catch(() => {});
 });
 
