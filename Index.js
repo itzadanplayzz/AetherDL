@@ -60,7 +60,7 @@ const jsRuntimeArgs = [
         ? ['--plugin-dirs', path.join(__dirname, 'plugins'),
            '--extractor-args', 'youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416']
         : []),
-    '--extractor-args', 'youtube:player_client=default,mweb',
+    '--extractor-args', 'youtube:player_client=default',
     // n challenge solver (yt-dlp-ejs) tidak ada di Altare: verbose
     // probe 2026-12-25 17:00 "n challenge solving failed, only
     // images available". Izinkan yt-dlp ambil solver dari GitHub.
