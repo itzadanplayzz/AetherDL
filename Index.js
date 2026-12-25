@@ -47,7 +47,17 @@ const jsRuntimeArgs = [
     // 2026-12-24 23:46 (403 + sign-in, crash.log). Client lain
     // (android_vr/tv/ios) ditambah sebagai fallback berikutnya;
     // default tetap pertama biar resolusi asli kepakai kalau lolos.
-    '--extractor-args', 'youtube:player_client=default,mweb,android_vr,tv,ios',
+    '--extractor-args', 'youtube:player_client=default,mweb,android_vr,ios',
+    // PO token provider bgutil jalan lokal di app ini (folder pot/,
+    // port 4416, keputusan ir 2026-12-25): tanpa PO token format
+    // YouTube kosong semua di IP Altare walau cookies diterima.
+    // Plugin yt-dlp ada di plugins/bgutil-plugin.zip. Client tv
+    // dibuang dari daftar: error "page needs to be reloaded" dari tv
+    // menggagalkan seluruh ekstraksi (probe 2026-12-25 11:38).
+    ...(fs.existsSync(path.join(__dirname, 'plugins'))
+        ? ['--plugin-dirs', path.join(__dirname, 'plugins'),
+           '--extractor-args', 'youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416']
+        : []),
     // Cookies akun cadangan buat lolos cek bot YouTube di IP Altare
     // (keputusan ir 2026-12-24). File cookies.txt di root app, TIDAK
     // di-commit ke GitHub. Kalau file tidak ada, argumen tidak dipakai.
@@ -1444,26 +1454,16 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot (2026-12-25): semua client dengan
-    // cookies formatnya kosong (butuh PO token), kecuali web_safari
-    // yang format HLS-nya tidak butuh PO token tapi selector bestaudio
-    // tidak kena. Probe web_safari dengan selector best + versi yt-dlp.
+    // Probe YouTube sekali per boot (2026-12-25): jalur produksi
+    // persis (client list + cookies + plugin PO token) buat video
+    // yang gagal kemarin, hasil OK/FAIL dicatat ke crash.log.
     (async () => {
-        const cookieArgs = fs.existsSync(path.join(__dirname, 'cookies.txt'))
-            ? ['--cookies', path.join(__dirname, 'cookies.txt')] : [];
         try {
-            const v = await ytdlpRun(['--version'], 30000);
-            appendCrashLog('ytVersion', v.stdout.trim());
-        } catch (e) {}
-        for (const [pc, fmt] of [['web_safari', 'best'], ['web_safari', 'best[height<=720]'], ['ios', 'best']]) {
-            try {
-                const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
-                    ...cookieArgs, '--js-runtimes', `node:${process.execPath}`,
-                    '--extractor-args', `youtube:player_client=${pc}`,
-                    '-f', fmt, '--get-url', 'https://youtu.be/k1EsFvN6y4s'], 60000);
-                appendCrashLog('ytClientProbe', `client=${pc} fmt=${fmt} ${!r.err && r.stdout.trim() ? 'OK' : 'FAIL'} err=${r.stderr.slice(-220).replace(/\n/g, ' ')}`);
-            } catch (e) { appendCrashLog('ytClientProbe', `client=${pc} fmt=${fmt} FAIL ${e.message}`); }
-        }
+            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
+                ...jsRuntimeArgs, '-f', 'bestaudio/best', '--get-url',
+                'https://youtu.be/k1EsFvN6y4s'], 90000);
+            appendCrashLog('ytProdProbe', `${!r.err && r.stdout.trim() ? 'OK' : 'FAIL'} err=${r.stderr.slice(-300).replace(/\n/g, ' ')}`);
+        } catch (e) { appendCrashLog('ytProdProbe', `FAIL ${e.message}`); }
     })().catch(() => {});
 });
 
