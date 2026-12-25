@@ -60,7 +60,7 @@ const jsRuntimeArgs = [
         ? ['--plugin-dirs', path.join(__dirname, 'plugins'),
            '--extractor-args', 'youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416']
         : []),
-    '--extractor-args', 'youtube:player_client=mweb',
+    '--extractor-args', 'youtube:player_client=default,mweb',
     // n challenge solver (yt-dlp-ejs) tidak ada di Altare: verbose
     // probe 2026-12-25 17:00 "n challenge solving failed, only
     // images available". Izinkan yt-dlp ambil solver dari GitHub.
@@ -1461,29 +1461,19 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot (2026-12-25): mweb naik-turun.
-    // Tes client lain download bestaudio dalam sekali jalan.
+    // Probe YouTube sekali per boot: download bestaudio jalur produksi.
     (async () => {
         await new Promise(r => setTimeout(r, 20000));
-        const base = ['--js-runtimes', `node:${process.execPath}`,
-            '--plugin-dirs', path.join(__dirname, 'plugins'),
-            '--extractor-args', 'youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416',
-            '--remote-components', 'ejs:github',
-            ...(fs.existsSync(path.join(__dirname, 'cookies.txt'))
-                ? ['--cookies', path.join(__dirname, 'cookies.txt')] : [])];
-        for (const client of ['default', 'web', 'android_vr', 'ios', 'web_safari', 'mweb']) {
-            const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
-            try {
-                const r = await ytdlpRun(['--no-check-certificate', '--no-playlist',
-                    ...base, '--extractor-args', `youtube:player_client=${client}`,
-                    '-f', 'bestaudio/best', '-o', out,
-                    'https://youtu.be/k1EsFvN6y4s'], 180000);
-                const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
-                const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
-                appendCrashLog('ytClientProbe', `${client} ${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} err=${r.stderr.slice(-160).replace(/\n/g, ' ')}`);
-                if (f) fs.unlinkSync(path.join(__dirname, f));
-            } catch (e) { appendCrashLog('ytClientProbe', `${client} FAIL ${e.message}`); }
-        }
+        const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
+        try {
+            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
+                ...jsRuntimeArgs, '-f', 'bestaudio/best', '-o', out,
+                'https://youtu.be/k1EsFvN6y4s'], 180000);
+            const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
+            const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
+            appendCrashLog('ytProbe', `${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} err=${r.stderr.slice(-160).replace(/\n/g, ' ')}`);
+            if (f) fs.unlinkSync(path.join(__dirname, f));
+        } catch (e) { appendCrashLog('ytProbe', `FAIL ${e.message}`); }
     })().catch(() => {});
 });
 
