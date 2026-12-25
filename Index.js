@@ -47,7 +47,7 @@ const jsRuntimeArgs = [
     // 2026-12-24 23:46 (403 + sign-in, crash.log). Client lain
     // (android_vr/tv/ios) ditambah sebagai fallback berikutnya;
     // default tetap pertama biar resolusi asli kepakai kalau lolos.
-    '--extractor-args', 'youtube:player_client=default,mweb,android_vr,ios',
+    '--extractor-args', 'youtube:player_client=default,mweb',
     // PO token provider bgutil jalan lokal di app ini (folder pot/,
     // port 4416, keputusan ir 2026-12-25): tanpa PO token format
     // YouTube kosong semua di IP Altare walau cookies diterima.
@@ -1454,24 +1454,20 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot (2026-12-25): PO token kegenerate
-    // (pot.log) tapi format tetap kosong di jalur produksi. Probe
-    // variasi client x cookies biar ketahuan kombinasi yang lolos.
+    // Probe YouTube sekali per boot (2026-12-25): download audio
+    // beneran lewat jalur produksi persis (jsRuntimeArgs), catat
+    // ukuran file hasil ke crash.log, lalu hapus file probe.
     (async () => {
-        const base = ['--no-check-certificate', '--no-playlist', '--no-warnings',
-            '--js-runtimes', `node:${process.execPath}`,
-            '--plugin-dirs', path.join(__dirname, 'plugins'),
-            '--extractor-args', 'youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416'];
-        const cookies = fs.existsSync(path.join(__dirname, 'cookies.txt'))
-            ? ['--cookies', path.join(__dirname, 'cookies.txt')] : [];
-        for (const [pc, ck] of [['mweb', cookies], ['mweb', []], ['default', []], ['default,mweb', []]]) {
-            try {
-                const r = await ytdlpRun([...base, ...ck,
-                    '--extractor-args', `youtube:player_client=${pc}`,
-                    '-f', 'bestaudio/best', '--get-url', 'https://youtu.be/k1EsFvN6y4s'], 90000);
-                appendCrashLog('ytPotProbe', `client=${pc} cookies=${ck.length ? 'y' : 'n'} ${!r.err && r.stdout.trim() ? 'OK' : 'FAIL'} err=${r.stderr.slice(-220).replace(/\n/g, ' ')}`);
-            } catch (e) { appendCrashLog('ytPotProbe', `client=${pc} FAIL ${e.message}`); }
-        }
+        const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
+        try {
+            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
+                ...jsRuntimeArgs, '-f', 'bestaudio/best', '-o', out,
+                'https://youtu.be/k1EsFvN6y4s'], 180000);
+            const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
+            const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
+            appendCrashLog('ytProdProbe', `${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} err=${r.stderr.slice(-220).replace(/\n/g, ' ')}`);
+            if (f) fs.unlinkSync(path.join(__dirname, f));
+        } catch (e) { appendCrashLog('ytProdProbe', `FAIL ${e.message}`); }
     })().catch(() => {});
 });
 
