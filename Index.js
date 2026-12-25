@@ -1461,27 +1461,28 @@ client.once('clientReady', async () => {
     // Cek status limit TikWM saat startup — umumkan kalau lagi limit /
     // sudah pulih (probe 1 request, tidak membebani kuota).
     try { await probeTikwm(); } catch (e) {}
-    // Probe YouTube sekali per boot (2026-12-25): simulate -v OK,
-    // download --no-warnings FAIL. Bedah flag dalam sekali jalan.
+    // Probe YouTube sekali per boot (2026-12-25): mweb naik-turun.
+    // Tes client lain download bestaudio dalam sekali jalan.
     (async () => {
         await new Promise(r => setTimeout(r, 20000));
-        const cases = [
-            ['simulate nowarn', ['--no-warnings', '--simulate']],
-            ['download verbose', ['-v']],
-            ['download plain', []],
-        ];
-        for (const [name, extra] of cases) {
+        const base = ['--js-runtimes', `node:${process.execPath}`,
+            '--plugin-dirs', path.join(__dirname, 'plugins'),
+            '--extractor-args', 'youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416',
+            '--remote-components', 'ejs:github',
+            ...(fs.existsSync(path.join(__dirname, 'cookies.txt'))
+                ? ['--cookies', path.join(__dirname, 'cookies.txt')] : [])];
+        for (const client of ['default', 'web', 'android_vr', 'ios', 'web_safari', 'mweb']) {
             const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
             try {
                 const r = await ytdlpRun(['--no-check-certificate', '--no-playlist',
-                    ...jsRuntimeArgs, ...extra, '-f', 'bestaudio/best', '-o', out,
+                    ...base, '--extractor-args', `youtube:player_client=${client}`,
+                    '-f', 'bestaudio/best', '-o', out,
                     'https://youtu.be/k1EsFvN6y4s'], 180000);
                 const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
                 const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
-                const warn = (r.stdout + r.stderr).split('\n').filter(l => /challenge|Only images|ERROR/i.test(l)).map(l => l.slice(0, 140));
-                appendCrashLog('ytFlagProbe', `${name} ${!r.err && (size > 10000 || name.startsWith('simulate')) ? 'OK' : 'FAIL'} size=${size} ${warn.slice(-3).join(' | ')}`);
+                appendCrashLog('ytClientProbe', `${client} ${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} err=${r.stderr.slice(-160).replace(/\n/g, ' ')}`);
                 if (f) fs.unlinkSync(path.join(__dirname, f));
-            } catch (e) { appendCrashLog('ytFlagProbe', `${name} FAIL ${e.message}`); }
+            } catch (e) { appendCrashLog('ytClientProbe', `${client} FAIL ${e.message}`); }
         }
     })().catch(() => {});
 });
