@@ -1479,12 +1479,13 @@ client.once('clientReady', async () => {
         await new Promise(r => setTimeout(r, 20000));
         const out = path.join(__dirname, 'yt-probe-audio.%(ext)s');
         try {
-            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '--no-warnings',
+            const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '-v',
                 ...jsRuntimeArgs, '-f', 'bestaudio/best', '-o', out,
                 'https://youtu.be/k1EsFvN6y4s'], 180000);
             const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
             const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
-            appendCrashLog('ytProbe', `${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} err=${r.stderr.slice(-160).replace(/\n/g, ' ')}`);
+            const dbg = r.stderr.split('\n').filter(l => /PO Token|pot|n challenge|JS Challenge|Only images|SABR|player|format/i.test(l)).map(l => l.replace(/[A-Za-z0-9_-]{40,}/g, '<redacted>')).slice(-12).join(' | ');
+            appendCrashLog('ytProbe', `${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} dbg=${dbg.slice(0, 1500)}`);
             if (f) fs.unlinkSync(path.join(__dirname, f));
         } catch (e) { appendCrashLog('ytProbe', `FAIL ${e.message}`); }
     })().catch(() => {});
