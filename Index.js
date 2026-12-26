@@ -65,6 +65,7 @@ const jsRuntimeArgs = [
     // probe 2026-12-25 17:00 "n challenge solving failed, only
     // images available". Izinkan yt-dlp ambil solver dari GitHub.
     '--remote-components', 'ejs:github',
+    '--cache-dir', path.join(__dirname, '.cache-ytdlp'),
     // Cookies akun cadangan buat lolos cek bot YouTube di IP Altare
     // (keputusan ir 2026-12-24). File cookies.txt di root app, TIDAK
     // di-commit ke GitHub. Kalau file tidak ada, argumen tidak dipakai.
@@ -1484,7 +1485,7 @@ client.once('clientReady', async () => {
                 'https://youtu.be/k1EsFvN6y4s'], 180000);
             const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
             const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
-            const dbg = r.stderr.split('\n').filter(l => /PO Token|pot|n challenge|JS Challenge|Only images|SABR|player|format/i.test(l)).map(l => l.replace(/[A-Za-z0-9_-]{40,}/g, '<redacted>')).slice(-12).join(' | ');
+            const dbg = r.stderr.split('\n').filter(l => /PO Token|pot|n challenge|JS Challenge|ejs|runtime|Only images|SABR|player|format/i.test(l)).map(l => l.replace(/[A-Za-z0-9_-]{40,}/g, '<redacted>')).slice(-12).join(' | ');
             appendCrashLog('ytProbe', `${!r.err && size > 10000 ? 'OK' : 'FAIL'} size=${size} dbg=${dbg.slice(0, 1500)}`);
             if (f) fs.unlinkSync(path.join(__dirname, f));
         } catch (e) { appendCrashLog('ytProbe', `FAIL ${e.message}`); }
