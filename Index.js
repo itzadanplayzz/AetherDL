@@ -1123,11 +1123,11 @@ async function ytdlpRun(args, timeout = 120000) {
 // biar penyebabnya kelihatan, tidak senyap seperti sebelumnya.
 async function ytdlpGetAudio(url, outPath) {
     const base = ['--no-check-certificate', '--no-playlist', ...jsRuntimeArgs];
-    const mp3 = await ytdlpRun([...base, '-f', 'bestaudio', '-x', '--audio-format', 'mp3', '-o', outPath, url]);
+    const mp3 = await ytdlpRun([...base, '-f', 'bestaudio/best', '-x', '--audio-format', 'mp3', '-o', outPath, url]);
     if (!mp3.err && fs.existsSync(outPath)) return { file: outPath, name: 'audio.mp3' };
     appendCrashLog('ytdlpAudioMp3Fail', (mp3.stderr || mp3.stdout).slice(-500));
     const outDir = path.dirname(outPath);
-    const native = await ytdlpRun([...base, '-f', 'bestaudio[ext=m4a]/bestaudio', '-o', path.join(outDir, 'audio.%(ext)s'), url]);
+    const native = await ytdlpRun([...base, '-f', 'bestaudio[ext=m4a]/bestaudio/best', '-o', path.join(outDir, 'audio.%(ext)s'), url]);
     if (!native.err) {
         const found = fs.readdirSync(outDir).find((f) => f.startsWith('audio.') && !f.endsWith('.part'));
         if (found) return { file: path.join(outDir, found), name: found };
