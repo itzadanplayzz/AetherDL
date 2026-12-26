@@ -38,9 +38,9 @@ const YTDLP = (() => {
 // jalan pakai Node), jadi tidak perlu binary tambahan.
 const DENO = path.join(__dirname, 'bin', 'deno');
 const jsRuntimeArgs = [
-    ...(fs.existsSync(DENO)
-        ? ['--js-runtimes', `deno:${DENO}`]
-        : ['--js-runtimes', `node:${process.execPath}`]),
+    // bin/deno di Altare sisa upload gagal (JS runtimes: none,
+    // 2026-12-26) — selalu pakai node bawaan image.
+    '--js-runtimes', `node:${process.execPath}`,
     // IP Altare kena cek bot YouTube ("Sign in to confirm you're not a
     // bot", log 2026-12-23 14:13) pada client default; mweb sempat
     // ngasih format buat Shorts, tapi video biasa tetap kena blokir
