@@ -1188,6 +1188,7 @@ async function getPinterestMedia(url) {
 }
 
 async function getMultiMedia(url, isAudioOnly = false) {
+    url = url.replace('music.youtube.com', 'www.youtube.com');
     try {
         if (isAudioOnly) {
             const tmpDir = path.join(__dirname, `temp_audio_${Date.now()}`);
@@ -1482,7 +1483,7 @@ client.once('clientReady', async () => {
         try {
             const r = await ytdlpRun(['--no-check-certificate', '--no-playlist', '-v',
                 ...jsRuntimeArgs, '-f', 'bestaudio/best', '-o', out,
-                'https://music.youtube.com/watch?v=xnPSALdAHZ0'], 180000);
+                'https://www.youtube.com/watch?v=xnPSALdAHZ0'], 180000);
             const f = fs.readdirSync(__dirname).find(n => n.startsWith('yt-probe-audio.'));
             const size = f ? fs.statSync(path.join(__dirname, f)).size : 0;
             const dbg = r.stderr.split('\n').filter(l => /PO Token|pot|n challenge|JS Challenge|ejs|runtime|Only images|SABR|player|format/i.test(l)).map(l => l.replace(/[A-Za-z0-9_-]{40,}/g, '<redacted>')).slice(0,25).join(' | ');
